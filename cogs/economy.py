@@ -135,8 +135,6 @@ class Economy(commands.Cog):
                 "You don't have enough Hikari Coins.", ephemeral=True
             )
             return
-            )
-            return
 
         add_balance(interaction.guild_id, interaction.user.id, -amount)
         add_balance(interaction.guild_id, member.id, amount)
