@@ -102,7 +102,7 @@ class Economy(commands.Cog):
         )
         db.commit()
 
-        await interaction.response.send_message(
+     await interaction.response.send_message(
             f"You received **{reward:,} {SYMBOL}** as your daily reward!"
         )
 
@@ -114,9 +114,14 @@ class Economy(commands.Cog):
         await interaction.response.send_message(
             f"You worked hard and earned **{reward:,} {SYMBOL}**!"
         )
-@app_commands.command(name="pay", description="Send Hikari Coins to another member.")
-    async def pay(self, interaction: discord.Interaction,
-                  member: discord.Member, amount: app_commands.Range[int, 1]):
+
+    @app_commands.command(name="pay", description="Send Hikari Coins to another member.")
+    async def pay(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        amount: app_commands.Range[int, 1]
+    ):
         if member.bot or member.id == interaction.user.id:
             await interaction.response.send_message(
                 "You cannot pay that member.", ephemeral=True
@@ -128,6 +133,8 @@ class Economy(commands.Cog):
         if balance < amount:
             await interaction.response.send_message(
                 "You don't have enough Hikari Coins.", ephemeral=True
+            )
+            return
             )
             return
 
