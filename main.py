@@ -17,7 +17,7 @@ db.commit()
 
 def get_prefix(bot, message):
     if message.guild is None:
-        return "!hk "
+        return commands.when_mentioned_or("!hk")(bot, message)
 
     result = db.execute(
         "SELECT prefix FROM prefixes WHERE guild_id = ?",
@@ -26,7 +26,7 @@ def get_prefix(bot, message):
 
     prefix = result[0] if result else "!hk"
 
-    return commands.when_mentioned_or(prefix + " ")(bot, message)
+    return commands.when_mentioned_or(prefix)(bot, message)
 
 
 TOKEN = os.getenv("DISCORD_TOKEN")
