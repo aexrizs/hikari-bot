@@ -1,5 +1,5 @@
 
-import os
+import asyncio
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -13,6 +13,7 @@ from discord.ext import commands
 # ==================================================
 
 DB = sqlite3.connect("hikari_moderation.sqlite3")
+LOG_DB = sqlite3.connect("hikari_logs.sqlite3")
 
 DB.executescript("""
 CREATE TABLE IF NOT EXISTS cases (
@@ -63,14 +64,12 @@ def parse_duration(value):
     amount = int(match.group(1))
     unit = match.group(2)
 
-    multiplier = {
+    seconds = amount * {
         "s": 1,
         "m": 60,
         "h": 3600,
         "d": 86400
-    }
-
-    seconds = amount * multiplier[unit]
+    }[unit]
 
     if seconds <= 0 or seconds > 28 * 86400:
         return None
@@ -91,9 +90,65 @@ def new_case(guild_id, user_id, moderator_id, action, reason):
     return cursor.lastrowid
 
 
+def get_case(guild_id, case_id):
+    return DB.execute(
+        "SELECT * FROM cases WHERE guild_id = ? AND case_id = ?",
+        (guild_id, case_id)
+    ).fetchone()
+
+
+def check_hierarchy(ctx, member):
+    guild = ctx.guild
+    bot_member = guild.me
+
+    if member.id == guild.owner_id:
+        return False
+
+    if member.id == ctx.author.id:
+        return False
+
+    if member.id == bot_member.id:
+        return False
+
+    if ctx.author.id != guild.owner_id:
+        if member.top_role >= ctx.author.top_role:
+            return False
+
+    if member.top_role >= bot_member.top_role:
+        return False
+
+    return True
+
+
+async def confirm_action(ctx, description):
+    await ctx.send(
+        f"**Confirmation required**\n{description}\n"
+        "Reply `confirm` within 20 seconds to proceed."
+    )
+
+    def check(message):
+        return (
+            message.author.id == ctx.author.id
+            and message.channel.id == ctx.channel.id
+            and message.content.lower().strip() == "confirm"
+        )
+
+    try:
+        await ctx.bot.wait_for(
+            "message",
+            check=check,
+            timeout=20
+        )
+        return True
+
+    except asyncio.TimeoutError:
+        await ctx.send("Confirmation expired.")
+        return False
+
+
 async def send_modlog(guild, title, description, color=None):
     try:
-        row = DB.execute(
+        row = LOG_DB.execute(
             """
             SELECT channel_id FROM log_settings
             WHERE guild_id = ? AND category = 'mod'
@@ -123,45 +178,25 @@ async def send_modlog(guild, title, description, color=None):
         pass
 
 
-def check_hierarchy(ctx, member):
-    if member.id == ctx.guild.owner_id:
-        return False
+async def send_private(ctx, content=None, embed=None):
+    """Keep staff-only information out of public prefix channels."""
 
-    if member.top_role >= ctx.author.top_role and ctx.author.id != ctx.guild.owner_id:
-        return False
-
-    if member.top_role >= ctx.guild.me.top_role:
-        return False
-
-    return True
-
-
-async def confirm_action(ctx, description):
-    message = await ctx.send(
-        f"**Confirmation required**\n{description}\n"
-        "Reply `confirm` within 20 seconds to proceed."
-    )
-
-    def check(m):
-        return (
-            m.author.id == ctx.author.id
-            and m.channel.id == ctx.channel.id
-            and m.content.lower() == "confirm"
+    if ctx.interaction:
+        await ctx.send(
+            content=content,
+            embed=embed,
+            ephemeral=True
         )
+        return
 
     try:
-        await ctx.bot.wait_for("message", check=check, timeout=20)
-        return True
-    except TimeoutError:
-        await ctx.send("Confirmation expired.")
-        return False
-
-
-def get_case(guild_id, case_id):
-    return DB.execute(
-        "SELECT * FROM cases WHERE guild_id = ? AND case_id = ?",
-        (guild_id, case_id)
-    ).fetchone()
+        await ctx.author.send(content=content, embed=embed)
+        await ctx.send("I've sent you a private message.")
+    except discord.Forbidden:
+        await ctx.send(
+            "I couldn't DM you. Please use the slash command "
+            "for a private response or enable server DMs."
+        )
 
 
 # ==================================================
@@ -173,7 +208,9 @@ class Moderation(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    # ---------------- BAN / KICK ----------------
+    # ==================================================
+    # BAN / KICK
+    # ==================================================
 
     @commands.hybrid_command(name="ban")
     @commands.has_permissions(ban_members=True)
@@ -189,15 +226,18 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"Member banned. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Member Banned",
-            f"Member: {member.mention}\nModerator: {ctx.author.mention}\n"
+            ctx.guild,
+            "Member Banned",
+            f"Member: {member}\nModerator: {ctx.author}\n"
             f"Reason: {reason}\nCase: `#{case_id}`",
             discord.Color.red()
         )
 
     @commands.hybrid_command(name="unban")
     @commands.has_permissions(ban_members=True)
+    @commands.bot_has_permissions(ban_members=True)
     async def unban(self, ctx, user_id: str, *, reason="No reason provided"):
         try:
             user = await self.bot.fetch_user(int(user_id))
@@ -210,9 +250,11 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"User unbanned. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Member Unbanned",
-            f"User: {user}\nModerator: {ctx.author.mention}\n"
+            ctx.guild,
+            "Member Unbanned",
+            f"User: {user}\nModerator: {ctx.author}\n"
             f"Reason: {reason}\nCase: `#{case_id}`",
             discord.Color.green()
         )
@@ -231,9 +273,11 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"Member kicked. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Member Kicked",
-            f"Member: {member}\nModerator: {ctx.author.mention}\n"
+            ctx.guild,
+            "Member Kicked",
+            f"Member: {member}\nModerator: {ctx.author}\n"
             f"Reason: {reason}\nCase: `#{case_id}`"
         )
 
@@ -251,20 +295,30 @@ class Moderation(commands.Cog):
             reason=reason,
             delete_message_seconds=604800
         )
-        await ctx.guild.unban(member, reason="Softban completed")
+
+        try:
+            await ctx.guild.unban(member, reason="Softban completed")
+        except discord.HTTPException:
+            return await ctx.send(
+                "The ban succeeded, but the automatic unban failed."
+            )
 
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Softban", reason
         )
 
         await ctx.send(f"Softban completed. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Member Softbanned",
-            f"Member: {member}\nModerator: {ctx.author.mention}\n"
+            ctx.guild,
+            "Member Softbanned",
+            f"Member: {member}\nModerator: {ctx.author}\n"
             f"Reason: {reason}\nCase: `#{case_id}`"
         )
 
-    # ---------------- TIMEOUT ----------------
+    # ==================================================
+    # TIMEOUT
+    # ==================================================
 
     @commands.hybrid_command(name="timeout")
     @commands.has_permissions(moderate_members=True)
@@ -290,8 +344,10 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"Timeout applied. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Member Timed Out",
+            ctx.guild,
+            "Member Timed Out",
             f"Member: {member.mention}\nDuration: {duration}\n"
             f"Moderator: {ctx.author.mention}\nReason: {reason}\n"
             f"Case: `#{case_id}`"
@@ -314,13 +370,17 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"Timeout removed. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Timeout Removed",
+            ctx.guild,
+            "Timeout Removed",
             f"Member: {member.mention}\nModerator: {ctx.author.mention}\n"
             f"Reason: {reason}\nCase: `#{case_id}`"
         )
 
-    # ---------------- VOICE MODERATION ----------------
+    # ==================================================
+    # VOICE MODERATION
+    # ==================================================
 
     @commands.hybrid_command(name="voicekick")
     @commands.has_permissions(move_members=True)
@@ -339,8 +399,10 @@ class Moderation(commands.Cog):
         )
 
         await ctx.send(f"Member disconnected. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Voice Kick",
+            ctx.guild,
+            "Voice Kick",
             f"Member: {member.mention}\nModerator: {ctx.author.mention}\n"
             f"Reason: {reason}\nCase: `#{case_id}`"
         )
@@ -356,7 +418,14 @@ class Moderation(commands.Cog):
             return await ctx.send("That member is not in voice.")
 
         await member.edit(deafen=True)
+
         await ctx.send(f"{member.mention} has been server-deafened.")
+
+        await send_modlog(
+            ctx.guild,
+            "Member Deafened",
+            f"Member: {member.mention}\nModerator: {ctx.author.mention}"
+        )
 
     @commands.hybrid_command(name="undeafen")
     @commands.has_permissions(deafen_members=True)
@@ -369,9 +438,18 @@ class Moderation(commands.Cog):
             return await ctx.send("That member is not in voice.")
 
         await member.edit(deafen=False)
+
         await ctx.send(f"{member.mention} is no longer server-deafened.")
 
-    # ---------------- NICKNAMES ----------------
+        await send_modlog(
+            ctx.guild,
+            "Member Undeafened",
+            f"Member: {member.mention}\nModerator: {ctx.author.mention}"
+        )
+
+    # ==================================================
+    # NICKNAMES
+    # ==================================================
 
     @commands.hybrid_command(name="nickname")
     @commands.has_permissions(manage_nicknames=True)
@@ -385,18 +463,25 @@ class Moderation(commands.Cog):
         await member.edit(nick=name)
 
         case_id = new_case(
-            ctx.guild.id, member.id, ctx.author.id,
-            "Nickname Change", name or "Nickname cleared"
+            ctx.guild.id,
+            member.id,
+            ctx.author.id,
+            "Nickname Change",
+            name or "Nickname cleared"
         )
 
         await ctx.send(f"Nickname updated. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Nickname Updated",
+            ctx.guild,
+            "Nickname Updated",
             f"Member: {member.mention}\nNew nickname: {name or 'None'}\n"
             f"Moderator: {ctx.author.mention}\nCase: `#{case_id}`"
         )
 
-    # ---------------- ROLE MANAGEMENT ----------------
+    # ==================================================
+    # ROLE MANAGEMENT
+    # ==================================================
 
     @commands.hybrid_command(name="massrole")
     @commands.has_permissions(manage_roles=True)
@@ -413,7 +498,10 @@ class Moderation(commands.Cog):
         if role >= ctx.guild.me.top_role:
             return await ctx.send("Hikari cannot manage that role.")
 
-        if role >= ctx.author.top_role and ctx.author.id != ctx.guild.owner_id:
+        if (
+            ctx.author.id != ctx.guild.owner_id
+            and role >= ctx.author.top_role
+        ):
             return await ctx.send("You cannot manage that role.")
 
         ids = re.findall(r"\d{15,22}", members)
@@ -421,6 +509,7 @@ class Moderation(commands.Cog):
 
         for user_id in dict.fromkeys(ids):
             member = ctx.guild.get_member(int(user_id))
+
             if member and not member.bot:
                 targets.append(member)
 
@@ -431,7 +520,8 @@ class Moderation(commands.Cog):
             return await ctx.send("Maximum 50 members per command.")
 
         if not await confirm_action(
-            ctx, f"{action.title()} {role.mention} for {len(targets)} members?"
+            ctx,
+            f"{action.title()} {role.mention} for {len(targets)} members?"
         ):
             return
 
@@ -446,12 +536,16 @@ class Moderation(commands.Cog):
                     await member.add_roles(role)
                 else:
                     await member.remove_roles(role)
+
                 success += 1
+
             except discord.HTTPException:
-                pass
+                continue
 
         case_id = new_case(
-            ctx.guild.id, role.id, ctx.author.id,
+            ctx.guild.id,
+            role.id,
+            ctx.author.id,
             f"Mass Role {action.title()}",
             f"{success} members; role {role.name}"
         )
@@ -459,8 +553,10 @@ class Moderation(commands.Cog):
         await ctx.send(
             f"Updated {success}/{len(targets)} members. Case `#{case_id}`."
         )
+
         await send_modlog(
-            ctx.guild, "Mass Role Update",
+            ctx.guild,
+            "Mass Role Update",
             f"Action: {action}\nRole: {role.mention}\n"
             f"Successful: {success}\nModerator: {ctx.author.mention}\n"
             f"Case: `#{case_id}`"
@@ -473,43 +569,69 @@ class Moderation(commands.Cog):
         if role >= ctx.guild.me.top_role:
             return await ctx.send("Hikari cannot manage that role.")
 
+        if (
+            ctx.author.id != ctx.guild.owner_id
+            and role >= ctx.author.top_role
+        ):
+            return await ctx.send("You cannot manage that role.")
+
         if not await confirm_action(
-            ctx, f"Remove {role.mention} from every member who has it?"
+            ctx,
+            f"Remove {role.mention} from every member who has it?"
         ):
             return
 
-        members = [
-            member for member in ctx.guild.members
+        try:
+            members = [
+                member async for member in ctx.guild.fetch_members(limit=None)
+            ]
+        except discord.Forbidden:
+            return await ctx.send(
+                "I cannot fetch the full member list. Check the Server Members Intent."
+            )
+        except discord.HTTPException:
+            return await ctx.send("I couldn't retrieve the server members.")
+
+        targets = [
+            member for member in members
             if role in member.roles and check_hierarchy(ctx, member)
         ]
 
         success = 0
 
-        for member in members:
+        for member in targets:
             try:
                 await member.remove_roles(
-                    role, reason=f"Role purge by {ctx.author}"
+                    role,
+                    reason=f"Role purge by {ctx.author}"
                 )
                 success += 1
             except discord.HTTPException:
-                pass
+                continue
 
         case_id = new_case(
-            ctx.guild.id, role.id, ctx.author.id,
-            "Role Purge", f"Removed from {success} members"
+            ctx.guild.id,
+            role.id,
+            ctx.author.id,
+            "Role Purge",
+            f"Removed from {success} members"
         )
 
         await ctx.send(
             f"Removed {role.mention} from {success} members. "
             f"The role itself was not deleted. Case `#{case_id}`."
         )
+
         await send_modlog(
-            ctx.guild, "Role Purge",
+            ctx.guild,
+            "Role Purge",
             f"Role: {role.mention}\nMembers affected: {success}\n"
             f"Moderator: {ctx.author.mention}\nCase: `#{case_id}`"
         )
 
-    # ---------------- WARNINGS ----------------
+    # ==================================================
+    # WARNINGS
+    # ==================================================
 
     @commands.hybrid_command(name="warn")
     @commands.has_permissions(moderate_members=True)
@@ -528,6 +650,7 @@ class Moderation(commands.Cog):
         DB.commit()
 
         warning_id = cursor.lastrowid
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Warning", reason
         )
@@ -536,8 +659,10 @@ class Moderation(commands.Cog):
             f"{member.mention} has been warned. "
             f"Warning `#{warning_id}` | Case `#{case_id}`."
         )
+
         await send_modlog(
-            ctx.guild, "Member Warned",
+            ctx.guild,
+            "Member Warned",
             f"Member: {member.mention}\nModerator: {ctx.author.mention}\n"
             f"Reason: {reason}\nWarning: `#{warning_id}`\nCase: `#{case_id}`"
         )
@@ -566,8 +691,11 @@ class Moderation(commands.Cog):
         for warning_id, moderator_id, reason, created in rows:
             embed.add_field(
                 name=f"Warning #{warning_id}",
-                value=f"Reason: {reason}\nModerator: <@{moderator_id}>\n"
-                      f"Date: {created[:10]}",
+                value=(
+                    f"Reason: {reason}\n"
+                    f"Moderator: <@{moderator_id}>\n"
+                    f"Date: {created[:10]}"
+                ),
                 inline=False
             )
 
@@ -588,15 +716,20 @@ class Moderation(commands.Cog):
         DB.commit()
 
         case_id = new_case(
-            ctx.guild.id, member.id, ctx.author.id,
-            "Clear Warnings", f"{cursor.rowcount} warnings cleared"
+            ctx.guild.id,
+            member.id,
+            ctx.author.id,
+            "Clear Warnings",
+            f"{cursor.rowcount} warnings cleared"
         )
 
         await ctx.send(
             f"Cleared {cursor.rowcount} warnings. Case `#{case_id}`."
         )
+
         await send_modlog(
-            ctx.guild, "Warnings Cleared",
+            ctx.guild,
+            "Warnings Cleared",
             f"Member: {member.mention}\nModerator: {ctx.author.mention}\n"
             f"Case: `#{case_id}`"
         )
@@ -622,18 +755,25 @@ class Moderation(commands.Cog):
         DB.commit()
 
         case_id = new_case(
-            ctx.guild.id, row[0], ctx.author.id,
-            "Delete Warning", f"Warning #{warning_id}"
+            ctx.guild.id,
+            row[0],
+            ctx.author.id,
+            "Delete Warning",
+            f"Warning #{warning_id}"
         )
 
         await ctx.send(f"Warning deleted. Case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Warning Deleted",
+            ctx.guild,
+            "Warning Deleted",
             f"Warning: `#{warning_id}`\nModerator: {ctx.author.mention}\n"
             f"Case: `#{case_id}`"
         )
 
-    # ---------------- CASE MANAGEMENT ----------------
+    # ==================================================
+    # CASE MANAGEMENT
+    # ==================================================
 
     @commands.hybrid_command(name="case")
     @commands.has_permissions(moderate_members=True)
@@ -643,17 +783,22 @@ class Moderation(commands.Cog):
         if not row:
             return await ctx.send("Case not found.")
 
-        _, guild_id, user_id, moderator_id, action, reason, created = row
+        _, _, user_id, moderator_id, action, reason, created = row
 
         embed = discord.Embed(
             title=f"Moderation Case #{case_id}",
             color=discord.Color.dark_grey()
         )
+
         embed.add_field(name="Member ID", value=str(user_id))
         embed.add_field(name="Moderator", value=f"<@{moderator_id}>")
         embed.add_field(name="Action", value=action)
-        embed.add_field(name="Reason", value=reason or "None", inline=False)
-        embed.add_field(name="Date", value=created)
+        embed.add_field(
+            name="Reason",
+            value=reason or "None",
+            inline=False
+        )
+        embed.add_field(name="Date", value=created, inline=False)
 
         await ctx.send(embed=embed)
 
@@ -690,9 +835,7 @@ class Moderation(commands.Cog):
     @commands.hybrid_command(name="reason")
     @commands.has_permissions(moderate_members=True)
     async def reason(self, ctx, case_id: int, *, new_reason: str):
-        row = get_case(ctx.guild.id, case_id)
-
-        if not row:
+        if not get_case(ctx.guild.id, case_id):
             return await ctx.send("Case not found.")
 
         DB.execute(
@@ -702,8 +845,10 @@ class Moderation(commands.Cog):
         DB.commit()
 
         await ctx.send(f"Reason updated for case `#{case_id}`.")
+
         await send_modlog(
-            ctx.guild, "Case Reason Updated",
+            ctx.guild,
+            "Case Reason Updated",
             f"Case: `#{case_id}`\nNew reason: {new_reason}\n"
             f"Moderator: {ctx.author.mention}"
         )
@@ -755,16 +900,16 @@ class Moderation(commands.Cog):
             color=discord.Color.dark_grey()
         )
 
-        if rows:
-            embed.description = "\n".join(
-                f"**{action}:** {count}" for action, count in rows
-            )
-        else:
-            embed.description = "No moderation cases recorded."
+        embed.description = (
+            "\n".join(f"**{action}:** {count}" for action, count in rows)
+            if rows else "No moderation cases recorded."
+        )
 
         await ctx.send(embed=embed)
 
-    # ---------------- STAFF NOTES ----------------
+    # ==================================================
+    # STAFF NOTES
+    # ==================================================
 
     @commands.hybrid_command(name="modnote")
     @commands.has_permissions(moderate_members=True)
@@ -779,7 +924,9 @@ class Moderation(commands.Cog):
         )
         DB.commit()
 
-        await ctx.send(f"Private staff note saved. Note `#{cursor.lastrowid}`.")
+        await ctx.send(
+            f"Private staff note saved. Note `#{cursor.lastrowid}`."
+        )
 
     @commands.hybrid_command(name="notes")
     @commands.has_permissions(moderate_members=True)
@@ -795,7 +942,7 @@ class Moderation(commands.Cog):
         ).fetchall()
 
         if not rows:
-            return await ctx.send("No staff notes found.")
+            return await send_private(ctx, "No staff notes found.")
 
         embed = discord.Embed(
             title=f"Staff Notes • {member}",
@@ -805,11 +952,14 @@ class Moderation(commands.Cog):
         for note_id, moderator_id, note, created in rows:
             embed.add_field(
                 name=f"Note #{note_id}",
-                value=f"{note}\nBy <@{moderator_id}> • {created[:10]}",
+                value=(
+                    f"{note}\n"
+                    f"By <@{moderator_id}> • {created[:10]}"
+                ),
                 inline=False
             )
 
-        await ctx.send(embed=embed, ephemeral=True)
+        await send_private(ctx, embed=embed)
 
     @commands.hybrid_command(name="delnote")
     @commands.has_permissions(moderate_members=True)
@@ -833,23 +983,30 @@ class Moderation(commands.Cog):
 
         await ctx.send(f"Staff note `#{note_id}` deleted.")
 
-    # ---------------- STAFF TOOLS ----------------
+    # ==================================================
+    # STAFF TOOLS
+    # ==================================================
 
     @commands.hybrid_command(name="stafflist")
     @commands.has_guild_permissions(manage_guild=True)
     async def stafflist(self, ctx):
+        try:
+            members = [
+                member async for member in ctx.guild.fetch_members(limit=None)
+            ]
+        except discord.HTTPException:
+            return await ctx.send("I couldn't retrieve the server members.")
+
         staff = [
             member.mention
-            for member in ctx.guild.members
+            for member in members
             if member.guild_permissions.moderate_members
             or member.guild_permissions.administrator
         ]
 
-        description = "\n".join(staff) if staff else "No staff found."
-
         embed = discord.Embed(
             title="Server Staff",
-            description=description[:4000],
+            description="\n".join(staff)[:4000] if staff else "No staff found.",
             color=discord.Color.dark_grey()
         )
 
@@ -873,18 +1030,28 @@ class Moderation(commands.Cog):
             "deafen_members"
         ]
 
-        enabled = [name for name in names if getattr(perms, name)]
+        enabled = [
+            name for name in names if getattr(perms, name)
+        ]
 
         await ctx.send(
             f"**Permissions for {member.mention}:**\n"
-            + ("\n".join(f"• {name}" for name in enabled) or "No listed permissions.")
+            + (
+                "\n".join(f"• {name}" for name in enabled)
+                if enabled else "No listed permissions."
+            )
         )
 
-    # ---------------- MESSAGE MANAGEMENT ----------------
+    # ==================================================
+    # MESSAGE MANAGEMENT
+    # ==================================================
 
     @commands.hybrid_command(name="purge")
     @commands.has_permissions(manage_messages=True)
-    @commands.bot_has_permissions(manage_messages=True, read_message_history=True)
+    @commands.bot_has_permissions(
+        manage_messages=True,
+        read_message_history=True
+    )
     async def purge(self, ctx, amount: int):
         if amount < 1 or amount > 1000:
             return await ctx.send("Choose an amount between 1 and 1000.")
@@ -900,16 +1067,21 @@ class Moderation(commands.Cog):
         )
 
         case_id = new_case(
-            ctx.guild.id, ctx.author.id, ctx.author.id,
-            "Message Purge", f"{len(deleted)} messages"
+            ctx.guild.id,
+            ctx.author.id,
+            ctx.author.id,
+            "Message Purge",
+            f"{len(deleted)} messages"
         )
 
         await ctx.send(
             f"Deleted **{len(deleted)}** messages. Case `#{case_id}`.",
             delete_after=8
         )
+
         await send_modlog(
-            ctx.guild, "Messages Purged",
+            ctx.guild,
+            "Messages Purged",
             f"Channel: {ctx.channel.mention}\n"
             f"Deleted: {len(deleted)}\nModerator: {ctx.author.mention}\n"
             f"Case: `#{case_id}`"
@@ -917,7 +1089,10 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="clear")
     @commands.has_permissions(manage_messages=True)
-    @commands.bot_has_permissions(manage_messages=True, read_message_history=True)
+    @commands.bot_has_permissions(
+        manage_messages=True,
+        read_message_history=True
+    )
     async def clear(
         self, ctx, amount: int, member: discord.Member = None
     ):
@@ -929,7 +1104,10 @@ class Moderation(commands.Cog):
         ):
             return
 
-        check = (lambda message: message.author.id == member.id) if member else None
+        check = (
+            (lambda message: message.author.id == member.id)
+            if member else None
+        )
 
         deleted = await ctx.channel.purge(
             limit=amount,
@@ -951,7 +1129,8 @@ class Moderation(commands.Cog):
         )
 
         await send_modlog(
-            ctx.guild, "Messages Cleared",
+            ctx.guild,
+            "Messages Cleared",
             f"Channel: {ctx.channel.mention}\n"
             f"Target: {member.mention if member else 'All members'}\n"
             f"Deleted: {len(deleted)}\nCase: `#{case_id}`"
@@ -962,22 +1141,37 @@ class Moderation(commands.Cog):
     @commands.bot_has_permissions(manage_channels=True)
     async def slowmode(self, ctx, seconds: int):
         if seconds < 0 or seconds > 21600:
-            return await ctx.send("Slowmode must be between 0 and 21,600 seconds.")
+            return await ctx.send(
+                "Slowmode must be between 0 and 21,600 seconds."
+            )
 
         await ctx.channel.edit(slowmode_delay=seconds)
 
         await ctx.send(
-            "Slowmode disabled." if seconds == 0
+            "Slowmode disabled."
+            if seconds == 0
             else f"Slowmode set to **{seconds} seconds**."
         )
 
-    # ---------------- CHANNEL MANAGEMENT ----------------
+        await send_modlog(
+            ctx.guild,
+            "Slowmode Updated",
+            f"Channel: {ctx.channel.mention}\n"
+            f"Seconds: {seconds}\nModerator: {ctx.author.mention}"
+        )
+
+    # ==================================================
+    # CHANNEL MANAGEMENT
+    # ==================================================
 
     @commands.hybrid_command(name="lock")
     @commands.has_permissions(manage_channels=True)
     @commands.bot_has_permissions(manage_channels=True)
     async def lock(self, ctx, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
+
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("Choose a text channel.")
 
         overwrite = channel.overwrites_for(ctx.guild.default_role)
         overwrite.send_messages = False
@@ -992,13 +1186,24 @@ class Moderation(commands.Cog):
             "Channel Lock", channel.name
         )
 
-        await ctx.send(f"{channel.mention} has been locked. Case `#{case_id}`.")
+        await ctx.send(
+            f"{channel.mention} has been locked. Case `#{case_id}`."
+        )
+
+        await send_modlog(
+            ctx.guild,
+            "Channel Locked",
+            f"Channel: {channel.mention}\nModerator: {ctx.author.mention}"
+        )
 
     @commands.hybrid_command(name="unlock")
     @commands.has_permissions(manage_channels=True)
     @commands.bot_has_permissions(manage_channels=True)
     async def unlock(self, ctx, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
+
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("Choose a text channel.")
 
         overwrite = channel.overwrites_for(ctx.guild.default_role)
         overwrite.send_messages = None
@@ -1013,13 +1218,24 @@ class Moderation(commands.Cog):
             "Channel Unlock", channel.name
         )
 
-        await ctx.send(f"{channel.mention} has been unlocked. Case `#{case_id}`.")
+        await ctx.send(
+            f"{channel.mention} has been unlocked. Case `#{case_id}`."
+        )
+
+        await send_modlog(
+            ctx.guild,
+            "Channel Unlocked",
+            f"Channel: {channel.mention}\nModerator: {ctx.author.mention}"
+        )
 
     @commands.hybrid_command(name="hide")
     @commands.has_permissions(manage_channels=True)
     @commands.bot_has_permissions(manage_channels=True)
     async def hide(self, ctx, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
+
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("Choose a text channel.")
 
         overwrite = channel.overwrites_for(ctx.guild.default_role)
         overwrite.view_channel = False
@@ -1031,11 +1247,20 @@ class Moderation(commands.Cog):
 
         await ctx.send(f"{channel.mention} is now hidden from @everyone.")
 
+        await send_modlog(
+            ctx.guild,
+            "Channel Hidden",
+            f"Channel: {channel.mention}\nModerator: {ctx.author.mention}"
+        )
+
     @commands.hybrid_command(name="unhide")
     @commands.has_permissions(manage_channels=True)
     @commands.bot_has_permissions(manage_channels=True)
     async def unhide(self, ctx, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
+
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("Choose a text channel.")
 
         overwrite = channel.overwrites_for(ctx.guild.default_role)
         overwrite.view_channel = None
@@ -1047,14 +1272,24 @@ class Moderation(commands.Cog):
 
         await ctx.send(f"{channel.mention} is visible to @everyone again.")
 
+        await send_modlog(
+            ctx.guild,
+            "Channel Unhidden",
+            f"Channel: {channel.mention}\nModerator: {ctx.author.mention}"
+        )
+
     @commands.hybrid_command(name="nuke")
     @commands.has_permissions(manage_channels=True)
     @commands.bot_has_permissions(manage_channels=True)
     async def nuke(self, ctx):
         channel = ctx.channel
 
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("This command requires a text channel.")
+
         if not await confirm_action(
-            ctx, f"Recreate {channel.mention}? The existing channel will be deleted."
+            ctx,
+            f"Recreate {channel.mention}? The existing channel will be deleted."
         ):
             return
 
@@ -1063,10 +1298,29 @@ class Moderation(commands.Cog):
         )
 
         await new_channel.edit(position=channel.position)
-        await channel.delete(reason=f"Channel recreated by {ctx.author}")
+
+        await channel.delete(
+            reason=f"Channel recreated by {ctx.author}"
+        )
+
+        case_id = new_case(
+            ctx.guild.id,
+            ctx.author.id,
+            ctx.author.id,
+            "Channel Recreated",
+            channel.name
+        )
 
         await new_channel.send(
-            f"Channel recreated by {ctx.author.mention}."
+            f"Channel recreated by {ctx.author.mention}. "
+            f"Case `#{case_id}`."
+        )
+
+        await send_modlog(
+            ctx.guild,
+            "Channel Recreated",
+            f"Channel: #{channel.name}\nModerator: {ctx.author.mention}\n"
+            f"Case: `#{case_id}`"
         )
 
     @commands.hybrid_command(name="lockdown")
@@ -1074,6 +1328,9 @@ class Moderation(commands.Cog):
     @commands.bot_has_permissions(manage_channels=True)
     async def lockdown(self, ctx):
         channel = ctx.channel
+
+        if not isinstance(channel, discord.TextChannel):
+            return await ctx.send("This command requires a text channel.")
 
         overwrite = channel.overwrites_for(ctx.guild.default_role)
         overwrite.send_messages = False
@@ -1084,13 +1341,45 @@ class Moderation(commands.Cog):
         )
 
         case_id = new_case(
-            ctx.guild.id, ctx.author.id, ctx.author.id,
-            "Channel Lockdown", channel.name
+            ctx.guild.id,
+            ctx.author.id,
+            ctx.author.id,
+            "Channel Lockdown",
+            channel.name
         )
 
         await ctx.send(
-            f"**Lockdown enabled** in {channel.mention}. Case `#{case_id}`."
+            f"**Lockdown enabled** in {channel.mention}. "
+            f"Case `#{case_id}`."
         )
+
+        await send_modlog(
+            ctx.guild,
+            "Channel Lockdown",
+            f"Channel: {channel.mention}\nModerator: {ctx.author.mention}\n"
+            f"Case: `#{case_id}`"
+        )
+
+
+# ==================================================
+# ERROR HANDLING
+# ==================================================
+
+    async def cog_command_error(self, ctx, error):
+        if isinstance(error, commands.MissingPermissions):
+            await ctx.send("You don't have permission to use this command.")
+        elif isinstance(error, commands.BotMissingPermissions):
+            await ctx.send("Hikari is missing the required permissions.")
+        elif isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send("You're missing a required command argument.")
+        elif isinstance(error, commands.BadArgument):
+            await ctx.send("One or more arguments are invalid.")
+        elif isinstance(error, commands.NoPrivateMessage):
+            await ctx.send("This command can only be used in a server.")
+        elif isinstance(error, commands.CommandOnCooldown):
+            await ctx.send("Please wait before using this command again.")
+        else:
+            raise error
 
 
 async def setup(bot):
