@@ -102,7 +102,7 @@ class Economy(commands.Cog):
         )
         db.commit()
 
-     await interaction.response.send_message(
+        await interaction.response.send_message(
             f"You received **{reward:,} {SYMBOL}** as your daily reward!"
         )
 
