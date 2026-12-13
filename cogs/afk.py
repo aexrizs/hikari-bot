@@ -1,3 +1,4 @@
+
 import discord
 from discord.ext import commands
 import time
@@ -127,7 +128,10 @@ class AFK(commands.Cog):
 
                 if key not in self.afk_users:
                     continue
-                    data["pings"].append({
+
+                data = self.afk_users[key]
+
+                data["pings"].append({
                     "author": message.author.mention,
                     "link": message.jump_url
                 })
@@ -147,4 +151,3 @@ class AFK(commands.Cog):
 async def setup(bot):
     await bot.add_cog(AFK(bot))
 
-        data = self.afk_users[key]
