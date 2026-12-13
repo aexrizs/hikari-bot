@@ -8,10 +8,20 @@ from discord.ext import commands
 
 
 # ==================================================
+# SETTINGS
+# ==================================================
+
+WHITE = discord.Color.from_rgb(255, 255, 255)
+
+
+# ==================================================
 # DATABASE
 # ==================================================
 
-DB = sqlite3.connect("hikari_tickets.sqlite3", check_same_thread=False)
+DB = sqlite3.connect(
+    "hikari_tickets.sqlite3",
+    check_same_thread=False
+)
 DB.row_factory = sqlite3.Row
 
 DB.execute("""
@@ -55,32 +65,17 @@ DB.commit()
 # ==================================================
 
 def clean_username(username):
-    name = re.sub(r"[^a-zA-Z0-9_-]+", "-", username.lower())
+    name = re.sub(
+        r"[^a-zA-Z0-9_-]+",
+        "-",
+        username.lower()
+    )
     name = name.strip("-")
     return (name or "member")[:80]
 
 
 def ticket_name(status, username):
     return f"{status}-{clean_username(username)}"[:100]
-
-
-def make_message_embed(title, content, author_name, avatar_url, ticket_id):
-    content = content or "[Attachment or empty message]"
-
-    embed = discord.Embed(
-        title=title,
-        description=content[:4000],
-        color=discord.Color.dark_grey()
-    )
-
-    embed.set_author(
-        name=author_name,
-        icon_url=avatar_url
-    )
-
-    embed.set_footer(text=f"Ticket #{ticket_id}")
-
-    return embed
 
 
 async def message_files(message):
@@ -95,6 +90,31 @@ async def message_files(message):
     return files
 
 
+def make_message_embed(
+    title,
+    content,
+    author_name,
+    avatar_url,
+    ticket_id
+):
+    embed = discord.Embed(
+        title=title,
+        description=content or "[Attachment or empty message]",
+        color=WHITE
+    )
+
+    embed.set_author(
+        name=author_name,
+        icon_url=avatar_url
+    )
+
+    embed.set_footer(
+        text=f"Ticket #{ticket_id}"
+    )
+
+    return embed
+
+
 # ==================================================
 # TICKET EMBED
 # ==================================================
@@ -107,7 +127,7 @@ def build_ticket_embed(row):
             f"**Initial Message:**\n"
             f"{row['initial_message'] or '[Attachment or empty message]'}"
         )[:4096],
-        color=discord.Color.dark_grey()
+        color=WHITE
     )
 
     embed.add_field(
@@ -134,11 +154,9 @@ def build_ticket_embed(row):
         inline=True
     )
 
-    claimed_by = row["claimed_by_name"] or "Nobody"
-
     embed.add_field(
         name="Claimed By",
-        value=claimed_by,
+        value=row["claimed_by_name"] or "Nobody",
         inline=True
     )
 
@@ -164,7 +182,13 @@ def build_ticket_embed(row):
 
 class TicketControls(discord.ui.View):
 
-    def __init__(self, cog, ticket_id, claimed=False, closed=False):
+    def __init__(
+        self,
+        cog,
+        ticket_id,
+        claimed=False,
+        closed=False
+    ):
         super().__init__(timeout=None)
 
         self.cog = cog
@@ -191,10 +215,16 @@ class TicketControls(discord.ui.View):
         self.add_item(close_button)
 
     async def claim_callback(self, interaction):
-        await self.cog.claim_ticket(interaction, self.ticket_id)
+        await self.cog.claim_ticket(
+            interaction,
+            self.ticket_id
+        )
 
     async def close_callback(self, interaction):
-        await self.cog.close_ticket(interaction, self.ticket_id)
+        await self.cog.close_ticket(
+            interaction,
+            self.ticket_id
+        )
 
 
 # ==================================================
@@ -208,7 +238,7 @@ class Tickets(commands.Cog):
 
     async def cog_load(self):
 
-        # Restore buttons after a restart.
+        # Restore active ticket buttons after restart.
         rows = DB.execute("""
             SELECT ticket_id, message_id, status
             FROM tickets
@@ -223,14 +253,15 @@ class Tickets(commands.Cog):
                 claimed=row["status"] == "claimed"
             )
 
-            self.bot.add_view(
-                view,
-                message_id=row["message_id"] if row["message_id"] else None
-            )
+            if row["message_id"]:
+                self.bot.add_view(
+                    view,
+                    message_id=row["message_id"]
+                )
 
-    # --------------------------------------------------
+    # ==================================================
     # DATABASE HELPERS
-    # --------------------------------------------------
+    # ==================================================
 
     def get_ticket(self, ticket_id):
         return DB.execute(
@@ -264,9 +295,7 @@ class Tickets(commands.Cog):
         if thread is None:
             try:
                 thread = await guild.fetch_channel(thread_id)
-            except discord.NotFound:
-                return None
-            except discord.HTTPException:
+            except (discord.NotFound, discord.HTTPException):
                 return None
 
         if not isinstance(thread, discord.Thread):
@@ -291,24 +320,28 @@ class Tickets(commands.Cog):
 
     async def can_manage_ticket(self, interaction, row):
 
-        if not interaction.guild or not isinstance(
-            interaction.user, discord.Member
-        ):
+        if not interaction.guild:
             return False
 
-        channel = interaction.guild.get_channel(row["channel_id"])
+        if not isinstance(interaction.user, discord.Member):
+            return False
+
+        channel = interaction.guild.get_channel(
+            row["channel_id"]
+        )
 
         if channel is None:
             return False
 
-        permissions = channel.permissions_for(interaction.user)
+        permissions = channel.permissions_for(
+            interaction.user
+        )
 
-        # The inbox channel should only be visible to staff.
         return permissions.view_channel
 
-    # --------------------------------------------------
+    # ==================================================
     # CLAIM TICKET
-    # --------------------------------------------------
+    # ==================================================
 
     async def claim_ticket(self, interaction, ticket_id):
 
@@ -337,7 +370,11 @@ class Tickets(commands.Cog):
                 claimed_by_name = ?
             WHERE ticket_id = ?
             AND status = 'open'
-        """, (interaction.user.id, staff_name, ticket_id))
+        """, (
+            interaction.user.id,
+            staff_name,
+            ticket_id
+        ))
 
         DB.commit()
 
@@ -350,13 +387,18 @@ class Tickets(commands.Cog):
 
         row = self.get_ticket(ticket_id)
 
-        guild = interaction.guild
-        thread = await self.get_thread(guild, row["thread_id"])
+        thread = await self.get_thread(
+            interaction.guild,
+            row["thread_id"]
+        )
 
         if thread:
             try:
                 await thread.edit(
-                    name=ticket_name("claimed", row["username"])
+                    name=ticket_name(
+                        "claimed",
+                        row["username"]
+                    )
                 )
 
                 await thread.send(
@@ -377,9 +419,9 @@ class Tickets(commands.Cog):
             view=view
         )
 
-    # --------------------------------------------------
+    # ==================================================
     # CLOSE TICKET
-    # --------------------------------------------------
+    # ==================================================
 
     async def close_ticket(self, interaction, ticket_id):
 
@@ -413,8 +455,42 @@ class Tickets(commands.Cog):
 
         row = self.get_ticket(ticket_id)
 
-        guild = interaction.guild
-        thread = await self.get_thread(guild, row["thread_id"])
+        # Notify the member through DM.
+        try:
+            user = self.bot.get_user(row["user_id"])
+
+            if user is None:
+                user = await self.bot.fetch_user(
+                    row["user_id"]
+                )
+
+            close_embed = discord.Embed(
+                title="Hikari • Ticket Closed",
+                description=(
+                    f"Your ticket **#{ticket_id}** has been closed.\n\n"
+                    f"**Closed by:** {interaction.user.display_name}\n"
+                    f"**Member messages:** {row['member_messages']}\n"
+                    f"**Staff replies:** {row['staff_messages']}\n"
+                    f"**Total messages:** "
+                    f"{row['member_messages'] + row['staff_messages']}\n\n"
+                    "If you need further assistance, you may open a new ticket."
+                ),
+                color=WHITE
+            )
+
+            await user.send(embed=close_embed)
+
+        except discord.Forbidden:
+            pass
+
+        except discord.HTTPException:
+            pass
+
+        # Post closing summary in the thread.
+        thread = await self.get_thread(
+            interaction.guild,
+            row["thread_id"]
+        )
 
         if thread:
             summary = discord.Embed(
@@ -426,7 +502,7 @@ class Tickets(commands.Cog):
                     f"**Total messages:** "
                     f"{row['member_messages'] + row['staff_messages']}"
                 ),
-                color=discord.Color.dark_grey()
+                color=WHITE
             )
 
             try:
@@ -437,7 +513,6 @@ class Tickets(commands.Cog):
         view = TicketControls(
             self,
             ticket_id,
-            claimed=row["status"] == "claimed",
             closed=True
         )
 
@@ -455,11 +530,17 @@ class Tickets(commands.Cog):
             except discord.HTTPException:
                 pass
 
-    # --------------------------------------------------
+    # ==================================================
     # CREATE TICKET
-    # --------------------------------------------------
+    # ==================================================
 
-    async def create_ticket(self, message, guild, member, channel):
+    async def create_ticket(
+        self,
+        message,
+        guild,
+        member,
+        channel
+    ):
 
         cursor = DB.execute("""
             INSERT INTO tickets (
@@ -485,10 +566,12 @@ class Tickets(commands.Cog):
         DB.commit()
 
         ticket_id = cursor.lastrowid
-
         row = self.get_ticket(ticket_id)
 
-        view = TicketControls(self, ticket_id)
+        view = TicketControls(
+            self,
+            ticket_id
+        )
 
         embed = build_ticket_embed(row)
         files = await message_files(message)
@@ -501,7 +584,10 @@ class Tickets(commands.Cog):
             )
 
             thread = await starter.create_thread(
-                name=ticket_name("open", member.name),
+                name=ticket_name(
+                    "open",
+                    member.name
+                ),
                 auto_archive_duration=1440
             )
 
@@ -510,7 +596,11 @@ class Tickets(commands.Cog):
                 SET message_id = ?,
                     thread_id = ?
                 WHERE ticket_id = ?
-            """, (starter.id, thread.id, ticket_id))
+            """, (
+                starter.id,
+                thread.id,
+                ticket_id
+            ))
 
             DB.commit()
 
@@ -520,11 +610,13 @@ class Tickets(commands.Cog):
                 "DELETE FROM tickets WHERE ticket_id = ?",
                 (ticket_id,)
             )
+
             DB.commit()
 
             try:
                 await message.channel.send(
-                    "Hikari couldn't create your ticket. Please try again later."
+                    "Hikari couldn't create your ticket. "
+                    "Please try again later."
                 )
             except discord.HTTPException:
                 pass
@@ -533,15 +625,16 @@ class Tickets(commands.Cog):
 
         try:
             await message.channel.send(
-                f"Your ticket **#{ticket_id}** has been sent to our staff team. "
-                "You can continue messaging me here."
+                f"Your ticket **#{ticket_id}** has been sent "
+                "to our staff team. You can continue messaging "
+                "me here."
             )
         except discord.HTTPException:
             pass
 
-    # --------------------------------------------------
+    # ==================================================
     # MEMBER DM HANDLER
-    # --------------------------------------------------
+    # ==================================================
 
     async def handle_member_dm(self, message):
 
@@ -558,14 +651,16 @@ class Tickets(commands.Cog):
 
         if len(configs) > 1:
             await message.channel.send(
-                "Hikari's ticket system is configured for multiple servers. "
-                "Please contact staff for assistance."
+                "Hikari's ticket system is configured for "
+                "multiple servers. Please contact staff."
             )
             return
 
         config = configs[0]
 
-        guild = self.bot.get_guild(config["guild_id"])
+        guild = self.bot.get_guild(
+            config["guild_id"]
+        )
 
         if guild is None:
             await message.channel.send(
@@ -573,14 +668,19 @@ class Tickets(commands.Cog):
             )
             return
 
-        member = guild.get_member(message.author.id)
+        member = guild.get_member(
+            message.author.id
+        )
 
         if member is None:
             try:
-                member = await guild.fetch_member(message.author.id)
+                member = await guild.fetch_member(
+                    message.author.id
+                )
             except discord.HTTPException:
                 await message.channel.send(
-                    "You must be a member of the server to open a ticket."
+                    "You must be a member of the server "
+                    "to open a ticket."
                 )
                 return
 
@@ -591,13 +691,17 @@ class Tickets(commands.Cog):
 
         if channel is None:
             await message.channel.send(
-                "The staff inbox is unavailable. Please contact staff."
+                "The staff inbox is unavailable. "
+                "Please contact staff."
             )
             return
 
-        row = self.get_active_ticket(guild.id, member.id)
+        row = self.get_active_ticket(
+            guild.id,
+            member.id
+        )
 
-        # Existing ticket: forward the member's message.
+        # Forward messages to an existing ticket.
         if row:
 
             thread = await self.get_thread(
@@ -641,12 +745,13 @@ class Tickets(commands.Cog):
 
             except discord.HTTPException:
                 await message.channel.send(
-                    "I couldn't forward your message. Please try again later."
+                    "I couldn't forward your message. "
+                    "Please try again later."
                 )
 
             return
 
-        # No active ticket: create a new one.
+        # Create a new ticket.
         await self.create_ticket(
             message,
             guild,
@@ -654,23 +759,24 @@ class Tickets(commands.Cog):
             channel
         )
 
-    # --------------------------------------------------
-    # STAFF THREAD HANDLER
-    # --------------------------------------------------
+    # ==================================================
+    # STAFF REPLY HANDLER
+    # ==================================================
 
     async def handle_staff_reply(self, message):
 
-        row = self.get_thread_ticket(message.channel.id)
+        row = self.get_thread_ticket(
+            message.channel.id
+        )
 
         if row is None:
             return
 
-        # Staff must claim the ticket before replying.
         if row["status"] != "claimed":
-
             try:
                 await message.channel.send(
-                    "Please claim this ticket before replying to the member."
+                    "Please claim this ticket before replying "
+                    "to the member."
                 )
             except discord.HTTPException:
                 pass
@@ -678,10 +784,14 @@ class Tickets(commands.Cog):
             return
 
         try:
-            user = self.bot.get_user(row["user_id"])
+            user = self.bot.get_user(
+                row["user_id"]
+            )
 
             if user is None:
-                user = await self.bot.fetch_user(row["user_id"])
+                user = await self.bot.fetch_user(
+                    row["user_id"]
+                )
 
             embed = make_message_embed(
                 "Staff Reply",
@@ -707,20 +817,19 @@ class Tickets(commands.Cog):
             DB.commit()
 
         except discord.Forbidden:
-
             await message.channel.send(
-                "I couldn't DM the member. They may have DMs disabled."
+                "I couldn't DM the member. "
+                "They may have DMs disabled."
             )
 
         except discord.HTTPException:
-
             await message.channel.send(
                 "Hikari couldn't forward that reply."
             )
 
-    # --------------------------------------------------
+    # ==================================================
     # MESSAGE LISTENER
-    # --------------------------------------------------
+    # ==================================================
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -733,6 +842,7 @@ class Tickets(commands.Cog):
 
         # Member sends Hikari a DM.
         if message.guild is None:
+
             if message.content or message.attachments:
                 await self.handle_member_dm(message)
 
@@ -746,7 +856,10 @@ class Tickets(commands.Cog):
     # TICKET COMMANDS
     # ==================================================
 
-    @commands.group(name="ticket", invoke_without_command=True)
+    @commands.group(
+        name="ticket",
+        invoke_without_command=True
+    )
     async def ticket(self, ctx):
 
         embed = discord.Embed(
@@ -756,7 +869,7 @@ class Tickets(commands.Cog):
                 "`ticket disable` - Disable new tickets\n"
                 "`ticket status` - View ticket configuration"
             ),
-            color=discord.Color.dark_grey()
+            color=WHITE
         )
 
         await ctx.send(embed=embed)
@@ -774,15 +887,23 @@ class Tickets(commands.Cog):
     ):
 
         if channel.guild.id != ctx.guild.id:
-            await ctx.send("Please select a channel in this server.")
+            await ctx.send(
+                "Please select a channel in this server."
+            )
             return
 
         DB.execute("""
-            INSERT INTO ticket_config (guild_id, channel_id)
+            INSERT INTO ticket_config (
+                guild_id,
+                channel_id
+            )
             VALUES (?, ?)
             ON CONFLICT(guild_id)
             DO UPDATE SET channel_id = excluded.channel_id
-        """, (ctx.guild.id, channel.id))
+        """, (
+            ctx.guild.id,
+            channel.id
+        ))
 
         DB.commit()
 
@@ -790,9 +911,10 @@ class Tickets(commands.Cog):
             title="Hikari • Ticket Configuration",
             description=(
                 f"Staff inbox set to {channel.mention}.\n\n"
-                "Make sure this channel is only visible to staff and Hikari."
+                "Make sure this channel is only visible "
+                "to staff and Hikari."
             ),
-            color=discord.Color.dark_grey()
+            color=WHITE
         )
 
         await ctx.send(embed=embed)
@@ -813,7 +935,8 @@ class Tickets(commands.Cog):
         DB.commit()
 
         await ctx.send(
-            "Hikari's ticket system has been disabled for new tickets."
+            "Hikari's ticket system has been disabled "
+            "for new tickets."
         )
 
     # --------------------------------------------------
@@ -831,10 +954,14 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if config is None:
-            await ctx.send("The ticket system is not configured.")
+            await ctx.send(
+                "The ticket system is not configured."
+            )
             return
 
-        channel = ctx.guild.get_channel(config["channel_id"])
+        channel = ctx.guild.get_channel(
+            config["channel_id"]
+        )
 
         open_count = DB.execute("""
             SELECT COUNT(*)
@@ -845,7 +972,7 @@ class Tickets(commands.Cog):
 
         embed = discord.Embed(
             title="Hikari • Ticket Status",
-            color=discord.Color.dark_grey()
+            color=WHITE
         )
 
         embed.add_field(
