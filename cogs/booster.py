@@ -313,7 +313,7 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        set_hikari_footer(embed, "Hikari | Booster Verification")
+        set_hikari_footer(embed, "Yunoria | Booster Verification")
 
         view = VerificationView(self, request_id)
 
@@ -679,7 +679,7 @@ class Booster(commands.Cog):
                 "`!boostlog status`\n"
                 "`!boostlog test`\n"
                 "`!boostlog history [member]`",
-                title="HIKARI | BOOSTER TRACKER"
+                title="YUNORIA | BOOSTER TRACKER"
             )
         )
 
@@ -859,7 +859,7 @@ class Booster(commands.Cog):
         embed = discord.Embed(
             title="BOOSTER TRACKER TEST",
             description=(
-                "Hikari's booster verification notification system "
+                "Yunooria's booster verification notification system "
                 "is working!"
             ),
             color=WHITE,
@@ -879,7 +879,7 @@ class Booster(commands.Cog):
         except discord.Forbidden:
             await ctx.send(
                 embed=response_embed(
-                    "Hikari cannot send messages in the configured channel."
+                    "Yunoria cannot send messages in the configured channel."
                 )
             )
 
@@ -945,7 +945,7 @@ class Booster(commands.Cog):
                     inline=False
                 )
 
-        set_hikari_footer(embed, "Hikari | Booster Verification")
+        set_hikari_footer(embed, "Yunoria | Booster Verification")
 
         await ctx.send(embed=embed)
 
