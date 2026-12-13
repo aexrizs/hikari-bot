@@ -2,31 +2,46 @@ import discord
 from discord.ext import commands
 import time
 
-
 WHITE = discord.Color.from_rgb(255, 255, 255)
 
 
 class AFK(commands.Cog):
-
     def __init__(self, bot):
         self.bot = bot
         self.afk_users = {}
 
-    # ==================================================
-    # AFK COMMAND
-    # ==================================================
+    def format_duration(self, seconds):
+        seconds = int(seconds)
+
+        days, seconds = divmod(seconds, 86400)
+        hours, seconds = divmod(seconds, 3600)
+        minutes, seconds = divmod(seconds, 60)
+
+        parts = []
+
+        if days:
+            parts.append(f"{days}d")
+        if hours:
+            parts.append(f"{hours}h")
+        if minutes:
+            parts.append(f"{minutes}m")
+        if seconds:
+            parts.append(f"{seconds}s")
+
+        return " ".join(parts) if parts else "0s"
 
     @commands.hybrid_command(
         name="afk",
         description="Set your AFK status."
     )
     async def afk(self, ctx, *, reason="No reason provided"):
-
-        key = (ctx.guild.id, ctx.author.id)
+        guild_id = ctx.guild.id if ctx.guild else 0
+        key = (guild_id, ctx.author.id)
 
         self.afk_users[key] = {
             "reason": reason,
-            "time": time.time()
+            "time": time.time(),
+            "pings": []
         }
 
         embed = discord.Embed(
@@ -38,68 +53,90 @@ class AFK(commands.Cog):
             color=WHITE
         )
 
-        embed.set_footer(
-            text=f"AFK Status • {ctx.author.display_name}"
-        )
-
         await ctx.send(embed=embed)
-
-    # ==================================================
-    # AFK LISTENER
-    # ==================================================
 
     @commands.Cog.listener()
     async def on_message(self, message):
-
-        if message.author.bot or message.guild is None:
+        if message.author.bot:
             return
 
-        key = (message.guild.id, message.author.id)
+        guild_id = message.guild.id if message.guild else 0
 
-        # ----------------------------------------------
-        # REMOVE AFK WHEN USER RETURNS
-        # ----------------------------------------------
+        # Ignore commands so !afk doesn't immediately remove AFK.
+        ctx = await self.bot.get_context(message)
 
-        if key in self.afk_users:
+        if ctx.valid and ctx.command:
+            if ctx.command.qualified_name == "afk":
+                return
 
-            del self.afk_users[key]
+        # Check if the author is returning from AFK.
+        author_key = (guild_id, message.author.id)
+
+        if author_key in self.afk_users:
+            data = self.afk_users.pop(author_key)
+
+            duration = time.time() - data["time"]
 
             embed = discord.Embed(
                 title="Welcome Back!",
                 description=(
-                    f"Welcome back, {message.author.mention}!\n"
-                    "Your AFK status has been removed."
+                    f"{message.author.mention}, you're no longer AFK.\n\n"
+                    f"**Time Away:** {self.format_duration(duration)}"
                 ),
                 color=WHITE
             )
 
+            # Show people who mentioned the returning member.
+            pings = data["pings"]
+
+            if pings:
+                ping_text = []
+
+                for ping in pings[:10]:
+                    ping_text.append(
+                        f"• {ping['author']} — "
+                        f"[Jump to message]({ping['link']})"
+                    )
+
+                if len(pings) > 10:
+                    ping_text.append(
+                        f"\nAnd {len(pings) - 10} more mention(s)."
+                    )
+
+                embed.add_field(
+                    name=f"People Who Mentioned You ({len(pings)})",
+                    value="\n".join(ping_text),
+                    inline=False
+                )
+            else:
+                embed.add_field(
+                    name="Mentions",
+                    value="Nobody mentioned you while you were AFK.",
+                    inline=False
+                )
+
             await message.channel.send(embed=embed)
 
-        # ----------------------------------------------
-        # NOTIFY WHEN MENTIONING AN AFK USER
-        # ----------------------------------------------
+        # Check whether this message mentions any AFK members.
+        if message.guild:
+            for member in message.mentions:
+                if member.bot:
+                    continue
 
-        for mentioned in message.mentions:
+                key = (guild_id, member.id)
 
-            mentioned_key = (
-                message.guild.id,
-                mentioned.id
-            )
-
-            if mentioned_key in self.afk_users:
-
-                data = self.afk_users[mentioned_key]
-
-                elapsed = int(time.time() - data["time"])
-
-                minutes = elapsed // 60
-                seconds = elapsed % 60
+                if key not in self.afk_users:
+                    continue
+                    data["pings"].append({
+                    "author": message.author.mention,
+                    "link": message.jump_url
+                })
 
                 embed = discord.Embed(
-                    title=f"{mentioned.display_name} is AFK",
+                    title="AFK Member",
                     description=(
-                        f"**Reason:** {data['reason']}\n"
-                        f"**AFK Duration:** {minutes}m {seconds}s"
+                        f"{member.mention} is currently AFK.\n\n"
+                        f"**Reason:** {data['reason']}"
                     ),
                     color=WHITE
                 )
@@ -107,9 +144,7 @@ class AFK(commands.Cog):
                 await message.channel.send(embed=embed)
 
 
-# ==================================================
-# SETUP
-# ==================================================
-
 async def setup(bot):
     await bot.add_cog(AFK(bot))
+
+                data = self.afk_users[key]
