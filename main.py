@@ -170,7 +170,7 @@ bot = YunoriaBot()
 async def on_ready():
 
     activity = discord.CustomActivity(
-        name="⌗.    Watching over Hikari ~    ᘏ"
+        name="⌗.    Watching over Hikari ~ "
     )
 
     await bot.change_presence(
