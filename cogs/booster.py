@@ -1,6 +1,7 @@
 
 import sqlite3
 import discord
+from datetime import datetime, timezone, timedelta
 from discord.ext import commands
 
 
@@ -52,17 +53,34 @@ ROLE_DB = sqlite3.connect("hikari_custom_roles.sqlite3")
 
 
 # ==================================================
-# EMBED HELPER
+# TIMEZONE AND EMBED HELPERS
 # ==================================================
 
+PHT = timezone(timedelta(hours=8))
 WHITE = discord.Color.from_rgb(255, 255, 255)
 
 
+def current_time():
+    return datetime.now(PHT).strftime("%B %d, %Y | %I:%M %p")
+
+
 def response_embed(description, title=None):
-    return discord.Embed(
+    embed = discord.Embed(
         title=title,
         description=description,
         color=WHITE
+    )
+
+    embed.set_footer(
+        text=f"Hikari | {current_time()}"
+    )
+
+    return embed
+
+
+def set_hikari_footer(embed, text="Hikari"):
+    embed.set_footer(
+        text=f"{text} | {current_time()}"
     )
 
 
@@ -295,7 +313,7 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_footer(text="Hikari | Booster Verification")
+        set_hikari_footer(embed, "Hikari | Booster Verification")
 
         view = VerificationView(self, request_id)
 
@@ -579,7 +597,7 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_footer(text="Hikari | Booster Verification")
+        set_hikari_footer(embed, "Hikari | Booster Verification")
 
         try:
             await interaction.message.edit(
@@ -635,7 +653,7 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_footer(text="Hikari | Booster Tracker")
+        set_hikari_footer(embed, "Hikari | Booster Tracker")
 
         try:
             await channel.send(embed=embed)
@@ -653,17 +671,17 @@ class Booster(commands.Cog):
     @commands.guild_only()
     async def boostlog(self, ctx):
 
-        embed = response_embed(
-            "`!boostlog set #channel`\n"
-            "`!boostlog staffrole @role`\n"
-            "`!boostlog disable`\n"
-            "`!boostlog status`\n"
-            "`!boostlog test`\n"
-            "`!boostlog history [member]`",
-            title="HIKARI | BOOSTER TRACKER"
+        await ctx.send(
+            embed=response_embed(
+                "`!boostlog set #channel`\n"
+                "`!boostlog staffrole @role`\n"
+                "`!boostlog disable`\n"
+                "`!boostlog status`\n"
+                "`!boostlog test`\n"
+                "`!boostlog history [member]`",
+                title="HIKARI | BOOSTER TRACKER"
+            )
         )
-
-        await ctx.send(embed=embed)
 
     # ==================================================
     # SET CHANNEL
@@ -807,6 +825,8 @@ class Booster(commands.Cog):
             inline=False
         )
 
+        set_hikari_footer(embed)
+
         await ctx.send(embed=embed)
 
     # ==================================================
@@ -846,7 +866,7 @@ class Booster(commands.Cog):
             timestamp=discord.utils.utcnow()
         )
 
-        embed.set_footer(text="Hikari | Booster Tracker")
+        set_hikari_footer(embed, "Hikari | Booster Tracker")
 
         try:
             await channel.send(embed=embed)
@@ -924,6 +944,8 @@ class Booster(commands.Cog):
                     ),
                     inline=False
                 )
+
+        set_hikari_footer(embed, "Hikari | Booster Verification")
 
         await ctx.send(embed=embed)
 
