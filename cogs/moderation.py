@@ -230,6 +230,54 @@ class Moderation(commands.Cog):
         self.bot = bot
 
     # ==================================================
+    # MEMBER DM NOTIFICATIONS
+    # ==================================================
+
+    async def send_moderation_dm(
+        self,
+        member,
+        action,
+        reason="No reason provided",
+        duration=None
+    ):
+        embed = discord.Embed(
+            title="Hikari • Moderation Notice",
+            description=(
+                f"You have received a moderation action in "
+                f"**{member.guild.name}**."
+            ),
+            color=WHITE
+        )
+
+        embed.add_field(
+            name="Action",
+            value=action,
+            inline=False
+        )
+
+        if duration:
+            embed.add_field(
+                name="Duration",
+                value=duration,
+                inline=False
+            )
+
+        embed.add_field(
+            name="Reason",
+            value=reason or "No reason provided",
+            inline=False
+        )
+
+        embed.set_footer(text="Hikari • Moderation")
+
+        try:
+            await member.send(embed=embed)
+            return True
+
+        except (discord.Forbidden, discord.HTTPException):
+            return False
+
+    # ==================================================
     # WHITE EMBED RESPONSES
     # ==================================================
 
@@ -237,10 +285,7 @@ class Moderation(commands.Cog):
         original_send = ctx.send
 
         async def white_send(content=None, *, embed=None, **kwargs):
-            if embed is None:
-                embed = make_embed(content)
-            else:
-                embed = make_embed(content, embed)
+            embed = make_embed(content, embed)
 
             return await original_send(
                 embed=embed,
@@ -286,11 +331,19 @@ class Moderation(commands.Cog):
 
         await member.ban(reason=reason)
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Banned", reason
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Ban", reason
         )
 
-        await ctx.send(f"Member banned. Case `#{case_id}`.")
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
+        await ctx.send(
+            f"Member banned. {dm_status} Case `#{case_id}`."
+        )
 
         await send_modlog(
             ctx.guild,
@@ -332,11 +385,19 @@ class Moderation(commands.Cog):
 
         await member.kick(reason=reason)
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Kicked", reason
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Kick", reason
         )
 
-        await ctx.send(f"Member kicked. Case `#{case_id}`.")
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
+        await ctx.send(
+            f"Member kicked. {dm_status} Case `#{case_id}`."
+        )
 
         await send_modlog(
             ctx.guild,
@@ -368,11 +429,19 @@ class Moderation(commands.Cog):
                 "The ban succeeded, but the automatic unban failed."
             )
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Softbanned", reason
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Softban", reason
         )
 
-        await ctx.send(f"Softban completed. Case `#{case_id}`.")
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
+        await ctx.send(
+            f"Softban completed. {dm_status} Case `#{case_id}`."
+        )
 
         await send_modlog(
             ctx.guild,
@@ -404,11 +473,19 @@ class Moderation(commands.Cog):
 
         await member.timeout(delta, reason=reason)
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Timed Out (Muted)", reason, duration
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Timeout", reason
         )
 
-        await ctx.send(f"Timeout applied. Case `#{case_id}`.")
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
+        await ctx.send(
+            f"Timeout applied. {dm_status} Case `#{case_id}`."
+        )
 
         await send_modlog(
             ctx.guild,
@@ -430,11 +507,19 @@ class Moderation(commands.Cog):
 
         await member.timeout(None, reason=reason)
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Timeout Removed", reason
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Untimeout", reason
         )
 
-        await ctx.send(f"Timeout removed. Case `#{case_id}`.")
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
+        await ctx.send(
+            f"Timeout removed. {dm_status} Case `#{case_id}`."
+        )
 
         await send_modlog(
             ctx.guild,
@@ -713,13 +798,19 @@ class Moderation(commands.Cog):
         DB.commit()
         warning_id = cursor.lastrowid
 
+        dm_sent = await self.send_moderation_dm(
+            member, "Warning", reason
+        )
+
         case_id = new_case(
             ctx.guild.id, member.id, ctx.author.id, "Warning", reason
         )
 
+        dm_status = "DM sent." if dm_sent else "Could not send DM."
+
         await ctx.send(
             f"{member.mention} has been warned. "
-            f"Warning `#{warning_id}` | Case `#{case_id}`."
+            f"Warning `#{warning_id}` | Case `#{case_id}`. {dm_status}"
         )
 
         await send_modlog(
