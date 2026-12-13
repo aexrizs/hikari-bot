@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS ticket_config (
 )
 """)
 
+columns = [
+    row["name"]
+    for row in DB.execute("PRAGMA table_info(ticket_config)")
+]
+
+if "ping_role_id" not in columns:
+    DB.execute(
+        "ALTER TABLE ticket_config ADD COLUMN ping_role_id INTEGER"
+    )
+
 DB.execute("""
 CREATE TABLE IF NOT EXISTS tickets (
     ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,7 +56,7 @@ DB.commit()
 
 
 # ==================================================
-# SETTINGS
+# EMBEDS
 # ==================================================
 
 WHITE = discord.Color.from_rgb(255, 255, 255)
@@ -71,13 +81,13 @@ async def get_attachments(message):
         try:
             files.append(await attachment.to_file())
         except discord.HTTPException:
-            continue
+            pass
 
     return files
 
 
 # ==================================================
-# TICKET CONTROLS
+# TICKET BUTTONS
 # ==================================================
 
 class TicketControls(discord.ui.View):
@@ -131,7 +141,7 @@ class Tickets(commands.Cog):
         self.bot = bot
 
     # ==================================================
-    # RESTORE BUTTONS
+    # RESTORE BUTTONS AFTER RESTART
     # ==================================================
 
     async def cog_load(self):
@@ -145,42 +155,63 @@ class Tickets(commands.Cog):
         for row in rows:
             if row["message_id"]:
                 self.bot.add_view(
-                    TicketControls(
-                        self,
-                        row["ticket_id"]
-                    ),
+                    TicketControls(self, row["ticket_id"]),
                     message_id=row["message_id"]
                 )
 
     # ==================================================
-    # PERMISSION CHECKS
+    # STAFF PERMISSION CHECK
     # ==================================================
 
-    async def get_ticket_member(self, guild, user_id):
+    async def can_manage_ticket(self, interaction):
 
-        member = guild.get_member(user_id)
+        if not interaction.guild:
+            return False
 
-        if member is None:
+        # IMPORTANT:
+        # Buttons are attached to the inbox message,
+        # NOT the ticket thread.
+
+        if not interaction.message:
+            return False
+
+        ticket = DB.execute("""
+            SELECT guild_id, message_id
+            FROM tickets
+            WHERE message_id = ?
+        """, (interaction.message.id,)).fetchone()
+
+        if not ticket:
+            return False
+
+        if ticket["guild_id"] != interaction.guild.id:
+            return False
+
+        # Get the actual server member
+        member = interaction.user
+
+        if not isinstance(member, discord.Member):
             try:
-                member = await guild.fetch_member(user_id)
+                member = await interaction.guild.fetch_member(
+                    interaction.user.id
+                )
             except discord.HTTPException:
-                return None
+                return False
 
-        return member
-
-    def is_staff(self, member, guild_id):
-
+        # Administrator permission
         if member.guild_permissions.administrator:
             return True
 
+        # Manage Messages permission
         if member.guild_permissions.manage_messages:
             return True
 
+        # Check configured staff role
         config = DB.execute("""
             SELECT ping_role_id
             FROM ticket_config
             WHERE guild_id = ?
-        """, (guild_id,)).fetchone()
+        """, (interaction.guild.id,)).fetchone()
 
         if not config or not config["ping_role_id"]:
             return False
@@ -191,53 +222,6 @@ class Tickets(commands.Cog):
             role.id == staff_role_id
             for role in member.roles
         )
-
-    async def can_manage_ticket(self, interaction):
-
-        if not interaction.guild:
-            return False
-
-        if not isinstance(interaction.channel, discord.Thread):
-            return False
-
-        ticket = DB.execute("""
-            SELECT guild_id, thread_id
-            FROM tickets
-            WHERE ticket_id = ?
-        """, (
-            self.get_ticket_id_from_thread(
-                interaction.channel.id
-            ),
-        )).fetchone()
-
-        if not ticket:
-            return False
-
-        if ticket["guild_id"] != interaction.guild.id:
-            return False
-
-        member = await self.get_ticket_member(
-            interaction.guild,
-            interaction.user.id
-        )
-
-        if member is None:
-            return False
-
-        return self.is_staff(
-            member,
-            ticket["guild_id"]
-        )
-
-    def get_ticket_id_from_thread(self, thread_id):
-
-        row = DB.execute("""
-            SELECT ticket_id
-            FROM tickets
-            WHERE thread_id = ?
-        """, (thread_id,)).fetchone()
-
-        return row["ticket_id"] if row else -1
 
     # ==================================================
     # COMMAND GROUP
@@ -252,7 +236,7 @@ class Tickets(commands.Cog):
 
         embed = ticket_embed(
             "Ticket Commands",
-            "Manage your server's support ticket system."
+            "Manage your ticket system."
         )
 
         embed.add_field(
@@ -270,7 +254,7 @@ class Tickets(commands.Cog):
         await ctx.send(embed=embed)
 
     # ==================================================
-    # SET INBOX
+    # SET STAFF INBOX
     # ==================================================
 
     @ticket.command(name="set")
@@ -295,7 +279,7 @@ class Tickets(commands.Cog):
         await ctx.send(
             embed=ticket_embed(
                 "Ticket Inbox Updated",
-                f"New tickets will be sent to {channel.mention}."
+                f"Staff inbox set to {channel.mention}."
             )
         )
 
@@ -315,7 +299,7 @@ class Tickets(commands.Cog):
 
         if not config:
             await ctx.send(
-                "Set your ticket inbox first using `!ticket set #channel`."
+                "Set your staff inbox first using `!ticket set #channel`."
             )
             return
 
@@ -356,8 +340,7 @@ class Tickets(commands.Cog):
         await ctx.send(
             embed=ticket_embed(
                 "Staff Role Removed",
-                "Only administrators and members with Manage Messages "
-                "can manage tickets now."
+                "The configured staff role has been removed."
             )
         )
 
@@ -379,7 +362,7 @@ class Tickets(commands.Cog):
         await ctx.send(
             embed=ticket_embed(
                 "Tickets Disabled",
-                "New tickets can no longer be created for this server."
+                "New ticket creation has been disabled."
             )
         )
 
@@ -515,8 +498,6 @@ class Tickets(commands.Cog):
 
         files = await get_attachments(message)
 
-        view = TicketControls(self, ticket_id)
-
         role_id = config["ping_role_id"]
 
         ping_content = (
@@ -530,7 +511,7 @@ class Tickets(commands.Cog):
             starter = await channel.send(
                 content=ping_content,
                 embed=embed,
-                view=view,
+                view=TicketControls(self, ticket_id),
                 files=files,
                 allowed_mentions=discord.AllowedMentions(
                     roles=True,
@@ -539,9 +520,8 @@ class Tickets(commands.Cog):
                 )
             )
 
-            thread = await channel.create_thread(
+            thread = await starter.create_thread(
                 name=f"open-{username}"[:100],
-                message=starter,
                 auto_archive_duration=1440
             )
 
@@ -566,9 +546,9 @@ class Tickets(commands.Cog):
             await message.channel.send(
                 embed=ticket_embed(
                     "Ticket Created",
-                    f"Your ticket has been created successfully!\n\n"
+                    f"Your ticket has been created!\n\n"
                     f"**Ticket ID:** #{ticket_id}\n"
-                    "Please wait for a staff member to claim your ticket."
+                    "Please wait for staff to claim your ticket."
                 )
             )
 
@@ -610,7 +590,6 @@ class Tickets(commands.Cog):
                 LIMIT 1
             """, (message.author.id,)).fetchone()
 
-            # Existing ticket
             if existing:
 
                 guild = self.bot.get_guild(
@@ -629,7 +608,7 @@ class Tickets(commands.Cog):
                     )
                 except discord.HTTPException:
                     await message.channel.send(
-                        "Your ticket thread could not be found. Contact staff."
+                        "Your ticket thread could not be found."
                     )
                     return
 
@@ -668,10 +647,7 @@ class Tickets(commands.Cog):
 
                 return
 
-            # ==========================================
-            # CREATE NEW TICKET
-            # ==========================================
-
+            # Find configured server
             configs = DB.execute("""
                 SELECT *
                 FROM ticket_config
@@ -722,15 +698,15 @@ class Tickets(commands.Cog):
             if not ticket:
                 return
 
-            member_staff = await self.get_ticket_member(
-                message.guild,
-                message.author.id
-            )
+            if not message.guild:
+                return
 
-            if not member_staff or not self.is_staff(
-                member_staff,
-                ticket["guild_id"]
-            ):
+            member = message.author
+
+            if not isinstance(member, discord.Member):
+                return
+
+            if not self.is_staff(member, ticket["guild_id"]):
                 await message.reply(
                     "You don't have permission to reply to this ticket.",
                     mention_author=False
@@ -739,13 +715,13 @@ class Tickets(commands.Cog):
 
             if ticket["status"] != "claimed":
                 await message.reply(
-                    "Please claim this ticket before replying to the member.",
+                    "Please claim this ticket before replying.",
                     mention_author=False
                 )
                 return
 
             try:
-                member = await self.bot.fetch_user(
+                user = await self.bot.fetch_user(
                     ticket["user_id"]
                 )
             except discord.HTTPException:
@@ -768,7 +744,7 @@ class Tickets(commands.Cog):
 
             try:
 
-                await member.send(
+                await user.send(
                     embed=embed,
                     files=files
                 )
@@ -792,6 +768,32 @@ class Tickets(commands.Cog):
                     "Your reply couldn't be delivered.",
                     mention_author=False
                 )
+
+    # ==================================================
+    # STAFF ROLE CHECK FOR THREAD REPLIES
+    # ==================================================
+
+    def is_staff(self, member, guild_id):
+
+        if member.guild_permissions.administrator:
+            return True
+
+        if member.guild_permissions.manage_messages:
+            return True
+
+        config = DB.execute("""
+            SELECT ping_role_id
+            FROM ticket_config
+            WHERE guild_id = ?
+        """, (guild_id,)).fetchone()
+
+        if not config or not config["ping_role_id"]:
+            return False
+
+        return any(
+            role.id == config["ping_role_id"]
+            for role in member.roles
+        )
 
     # ==================================================
     # CLAIM TICKET
@@ -842,22 +844,18 @@ class Tickets(commands.Cog):
             ticket_id
         ))
 
-        if DB.execute("SELECT changes()").fetchone()[0] == 0:
-            DB.commit()
+        changed = DB.execute(
+            "SELECT changes()"
+        ).fetchone()[0]
+
+        DB.commit()
+
+        if not changed:
             await interaction.response.send_message(
                 "This ticket has already been claimed or closed.",
                 ephemeral=True
             )
             return
-
-        DB.commit()
-
-        try:
-            await interaction.channel.edit(
-                name=f"claimed-{ticket['username']}"[:100]
-            )
-        except discord.HTTPException:
-            pass
 
         embed = ticket_embed(
             f"Ticket #{ticket_id}",
@@ -870,27 +868,37 @@ class Tickets(commands.Cog):
             view=TicketControls(self, ticket_id)
         )
 
-        # Notify member
         try:
-
-            member = await self.bot.fetch_user(
-                ticket["user_id"]
+            thread = await interaction.guild.fetch_channel(
+                ticket["thread_id"]
             )
 
-            await member.send(
-                embed=ticket_embed(
-                    "Your Ticket Has Been Claimed",
-                    f"Your ticket has been claimed by **{staff_name}**.\n"
-                    "A staff member will respond to you shortly."
-                )
+            await thread.edit(
+                name=f"claimed-{ticket['username']}"[:100]
+            )
+
+            await thread.send(
+                f"This ticket has been claimed by **{staff_name}**."
             )
 
         except discord.HTTPException:
             pass
 
-        await interaction.channel.send(
-            f"This ticket has been claimed by **{staff_name}**."
-        )
+        try:
+            user = await self.bot.fetch_user(
+                ticket["user_id"]
+            )
+
+            await user.send(
+                embed=ticket_embed(
+                    "Your Ticket Has Been Claimed",
+                    f"Your ticket has been claimed by **{staff_name}**.\n"
+                    "A staff member will respond shortly."
+                )
+            )
+
+        except discord.HTTPException:
+            pass
 
     # ==================================================
     # CLOSE TICKET
@@ -937,23 +945,24 @@ class Tickets(commands.Cog):
             ticket_id
         ))
 
-        if DB.execute("SELECT changes()").fetchone()[0] == 0:
-            DB.commit()
+        changed = DB.execute(
+            "SELECT changes()"
+        ).fetchone()[0]
+
+        DB.commit()
+
+        if not changed:
             await interaction.response.send_message(
                 "This ticket has already been closed.",
                 ephemeral=True
             )
             return
 
-        DB.commit()
-
-        embed = ticket_embed(
-            f"Ticket #{ticket_id} Closed",
-            summary
-        )
-
         await interaction.response.edit_message(
-            embed=embed,
+            embed=ticket_embed(
+                f"Ticket #{ticket_id} Closed",
+                summary
+            ),
             view=TicketControls(
                 self,
                 ticket_id,
@@ -963,12 +972,11 @@ class Tickets(commands.Cog):
 
         # Notify member
         try:
-
-            member = await self.bot.fetch_user(
+            user = await self.bot.fetch_user(
                 ticket["user_id"]
             )
 
-            await member.send(
+            await user.send(
                 embed=ticket_embed(
                     f"Ticket #{ticket_id} Closed",
                     summary
@@ -978,20 +986,24 @@ class Tickets(commands.Cog):
         except discord.HTTPException:
             pass
 
-        # Closing summary
-        await interaction.channel.send(
-            embed=ticket_embed(
-                "Ticket Closed",
-                summary
-            )
-        )
-
-        # Archive thread
+        # Send closing summary to thread
         try:
-            await interaction.channel.edit(
+            thread = await interaction.guild.fetch_channel(
+                ticket["thread_id"]
+            )
+
+            await thread.send(
+                embed=ticket_embed(
+                    "Ticket Closed",
+                    summary
+                )
+            )
+
+            await thread.edit(
                 locked=True,
                 archived=True
             )
+
         except discord.HTTPException:
             pass
 
