@@ -284,8 +284,7 @@ class Booster(commands.Cog):
 
         view = VerificationView(self, request_id)
 
-         try:
-            # Ping the configured staff role.
+try:
             staff_role_id = self.get_staff_role(member.guild.id)
 
             staff_ping = (
@@ -308,6 +307,19 @@ class Booster(commands.Cog):
                 SET message_id = ?
                 WHERE id = ?
             """, (message.id, request_id))
+
+            DB.commit()
+
+            self.bot.add_view(
+                view,
+                message_id=message.id
+            )
+
+        except (discord.Forbidden, discord.HTTPException) as error:
+            DB.execute("""
+                DELETE FROM verification_requests
+                WHERE id = ?
+            """, (request_id,))
 
             DB.commit()
 
