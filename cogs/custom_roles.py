@@ -1,6 +1,8 @@
+
 import sqlite3
 import re
 import math
+import inspect
 
 import discord
 from discord.ext import commands
@@ -11,6 +13,7 @@ from discord.ext import commands
 # ==================================================
 
 DB = sqlite3.connect("hikari_custom_roles.sqlite3")
+DB.row_factory = sqlite3.Row
 DB.execute("PRAGMA foreign_keys = ON")
 
 DB.execute("""
@@ -19,6 +22,7 @@ CREATE TABLE IF NOT EXISTS role_registry (
     owner_id INTEGER NOT NULL,
     role_id INTEGER NOT NULL,
     role_type TEXT NOT NULL,
+    is_linked INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, owner_id, role_type),
     UNIQUE (guild_id, role_id)
 )
@@ -42,7 +46,25 @@ CREATE TABLE IF NOT EXISTS role_shares (
 )
 """)
 
-# Migrate previous database tables.
+DB.execute("""
+CREATE TABLE IF NOT EXISTS role_settings (
+    guild_id INTEGER PRIMARY KEY,
+    base_role_id INTEGER
+)
+""")
+
+# Migrations
+
+columns = {
+    row["name"]
+    for row in DB.execute("PRAGMA table_info(role_registry)")
+}
+
+if "is_linked" not in columns:
+    DB.execute("""
+        ALTER TABLE role_registry
+        ADD COLUMN is_linked INTEGER NOT NULL DEFAULT 0
+    """)
 
 tables = {
     row[0] for row in DB.execute(
@@ -87,24 +109,80 @@ class CustomRoles(commands.Cog):
         self.bot = bot
 
     # ==================================================
+    # EMBEDS
+    # ==================================================
+
+    EMBED_COLOR = discord.Color(0xFFFFFF)
+
+    async def response(self, destination, description, title=None):
+        embed = discord.Embed(
+            title=title,
+            description=str(description),
+            color=self.EMBED_COLOR
+        )
+
+        embed.set_footer(text="Yunoria")
+        await destination.send(embed=embed)
+
+    async def success(self, ctx, description):
+        await self.response(ctx, description, "SUCCESS")
+
+    async def error(self, ctx, description):
+        await self.response(ctx, description, "ERROR")
+
+    async def information(self, ctx, description, title="INFORMATION"):
+        await self.response(ctx, description, title)
+
+    # ==================================================
     # DATABASE HELPERS
     # ==================================================
 
-    def get_owned_role(self, guild_id, owner_id, role_type):
-        result = DB.execute("""
-            SELECT role_id FROM role_registry
-            WHERE guild_id = ? AND owner_id = ? AND role_type = ?
+    def get_owned_record(self, guild_id, owner_id, role_type):
+        return DB.execute("""
+            SELECT role_id, is_linked
+            FROM role_registry
+            WHERE guild_id = ?
+            AND owner_id = ?
+            AND role_type = ?
         """, (guild_id, owner_id, role_type)).fetchone()
 
-        return result[0] if result else None
+    def get_owned_role(self, guild_id, owner_id, role_type):
+        record = self.get_owned_record(
+            guild_id, owner_id, role_type
+        )
+
+        return record["role_id"] if record else None
+
+    def is_linked_role(self, guild_id, owner_id, role_type):
+        record = self.get_owned_record(
+            guild_id, owner_id, role_type
+        )
+
+        return bool(record["is_linked"]) if record else False
 
     def get_access_role(self, guild_id, role_type):
         result = DB.execute("""
-            SELECT access_role_id FROM role_access
-            WHERE guild_id = ? AND role_type = ?
+            SELECT access_role_id
+            FROM role_access
+            WHERE guild_id = ?
+            AND role_type = ?
         """, (guild_id, role_type)).fetchone()
 
         return result[0] if result else None
+
+    def get_base_role_id(self, guild_id):
+        result = DB.execute("""
+            SELECT base_role_id
+            FROM role_settings
+            WHERE guild_id = ?
+        """, (guild_id,)).fetchone()
+
+        return result[0] if result else None
+
+    def get_base_role(self, guild):
+        role_id = self.get_base_role_id(guild.id)
+
+        return guild.get_role(role_id) if role_id else None
 
     def cleanup_role(self, guild_id, role_id):
         DB.execute("""
@@ -145,6 +223,8 @@ class CustomRoles(commands.Cog):
             me is not None
             and me.guild_permissions.manage_roles
             and role < me.top_role
+            and not role.is_default()
+            and not role.managed
         )
 
     async def is_exempt(self, member):
@@ -159,7 +239,6 @@ class CustomRoles(commands.Cog):
     async def can_create(self, ctx, role_type):
         member = ctx.author
 
-        # One role per category for everyone.
         if self.get_owned_role(
             ctx.guild.id, member.id, role_type
         ):
@@ -167,12 +246,9 @@ class CustomRoles(commands.Cog):
                 f"You already own a {role_type.upper()} role."
             )
 
-        # Server owner, administrators and bot owner
-        # can own one BR and one CR.
         if await self.is_exempt(member):
             return True, None
 
-        # Check required access role.
         access_id = self.get_access_role(
             ctx.guild.id, role_type
         )
@@ -187,24 +263,26 @@ class CustomRoles(commands.Cog):
                 "You don't have the required access role."
             )
 
-        # Regular members can own only one role total.
         existing = DB.execute("""
-            SELECT role_id FROM role_registry
-            WHERE guild_id = ? AND owner_id = ?
+            SELECT role_id
+            FROM role_registry
+            WHERE guild_id = ?
+            AND owner_id = ?
         """, (ctx.guild.id, member.id)).fetchone()
 
         if existing:
             return False, (
                 "You already own a role in the BR/CR system. "
-                "You can only own one role total."
+                "Regular members can only own one role total."
             )
 
         return True, None
 
     async def check_bot_permissions(self, ctx):
         if not ctx.guild.me.guild_permissions.manage_roles:
-            await ctx.send(
-                "Hikari needs the Manage Roles permission."
+            await self.error(
+                ctx,
+                "Yunoria needs the **Manage Roles** permission."
             )
             return False
 
@@ -216,19 +294,179 @@ class CustomRoles(commands.Cog):
         )
 
         if not role:
-            await ctx.send(
+            await self.error(
+                ctx,
                 "You don't own a role in this category."
             )
             return None
 
         if not self.bot_can_manage(ctx.guild, role):
-            await ctx.send(
-                "Hikari cannot manage this role. "
+            await self.error(
+                ctx,
+                "Yunoria cannot manage this role. "
                 "Check the bot's role hierarchy."
             )
             return None
 
         return role
+
+    # ==================================================
+    # BR ALPHABETICAL ORDER
+    # ==================================================
+
+    async def organize_booster_roles(self, guild):
+        base_role = self.get_base_role(guild)
+
+        if not base_role:
+            return False, (
+                "No Base Role has been configured. "
+                "Use `!br baserole @role` first."
+            )
+
+        me = guild.me
+
+        if not me or not me.guild_permissions.manage_roles:
+            return False, "Yunoria needs Manage Roles permission."
+
+        if not base_role < me.top_role:
+            return False, (
+                "The Base Role must be below Yunoria's highest role."
+            )
+
+        records = DB.execute("""
+            SELECT role_id
+            FROM role_registry
+            WHERE guild_id = ?
+            AND role_type = 'br'
+        """, (guild.id,)).fetchall()
+
+        booster_roles = []
+
+        for record in records:
+            role = guild.get_role(record["role_id"])
+
+            if role is None:
+                self.cleanup_role(guild.id, record["role_id"])
+                continue
+
+            if not self.bot_can_manage(guild, role):
+                return False, (
+                    f"Yunoria cannot reposition {role.mention}. "
+                    "Check its hierarchy."
+                )
+
+            booster_roles.append(role)
+
+        booster_roles.sort(
+            key=lambda role: (role.name.casefold(), role.id)
+        )
+
+        if not booster_roles:
+            return True, "No Booster Roles need organizing."
+
+        highest_position = (
+            base_role.position + len(booster_roles)
+        )
+
+        if highest_position >= me.top_role.position:
+            return False, (
+                "There isn't enough room above the Base Role "
+                "and below Yunoria's highest role to organize "
+                "all Booster Roles."
+            )
+
+        # Discord positions increase upwards.
+        # Reverse assignment makes A-Z appear from top to bottom.
+
+        positions = {}
+
+        for index, role in enumerate(booster_roles):
+            positions[role] = (
+                base_role.position
+                + len(booster_roles)
+                - index
+            )
+
+        try:
+            await guild.edit_role_positions(
+                positions=positions,
+                reason="Yunoria automatic BR alphabetical organization"
+            )
+
+            return True, (
+                f"Organized **{len(booster_roles)}** Booster Roles "
+                "alphabetically."
+            )
+
+        except discord.Forbidden:
+            return False, "Yunoria cannot reorganize the Booster Roles."
+
+        except discord.HTTPException:
+            return False, "Discord failed to reorganize the Booster Roles."
+
+    # ==================================================
+    # BASE ROLE CONFIGURATION
+    # ==================================================
+
+    async def set_base_role(self, ctx, role):
+        if not await self.is_exempt(ctx.author):
+            return await self.error(
+                ctx,
+                "Only the server owner and administrators "
+                "can configure the Base Role."
+            )
+
+        if role.is_default() or role.managed:
+            return await self.error(
+                ctx,
+                "This role cannot be used as the Base Role."
+            )
+
+        if not self.bot_can_manage(ctx.guild, role):
+            return await self.error(
+                ctx,
+                "The Base Role must be below Yunoria's highest role."
+            )
+
+        DB.execute("""
+            INSERT INTO role_settings
+            (guild_id, base_role_id)
+            VALUES (?, ?)
+            ON CONFLICT(guild_id)
+            DO UPDATE SET base_role_id = excluded.base_role_id
+        """, (ctx.guild.id, role.id))
+
+        DB.commit()
+
+        organized, message = await self.organize_booster_roles(
+            ctx.guild
+        )
+
+        await self.success(
+            ctx,
+            f"Base Role set to {role.mention}.\n\n{message}"
+        )
+
+    async def remove_base_role(self, ctx):
+        if not await self.is_exempt(ctx.author):
+            return await self.error(
+                ctx,
+                "Only the server owner and administrators "
+                "can configure the Base Role."
+            )
+
+        DB.execute("""
+            DELETE FROM role_settings
+            WHERE guild_id = ?
+        """, (ctx.guild.id,))
+
+        DB.commit()
+
+        await self.success(
+            ctx,
+            "The Base Role configuration has been removed. "
+            "Existing BR positions have not been changed."
+        )
 
     # ==================================================
     # CREATE
@@ -238,12 +476,23 @@ class CustomRoles(commands.Cog):
         name = name.strip()[:100]
 
         if not name:
-            return await ctx.send("Please provide a role name.")
+            return await self.error(
+                ctx, "Please provide a role name."
+            )
 
-        allowed, error = await self.can_create(ctx, role_type)
+        if role_type == "br" and not self.get_base_role(ctx.guild):
+            return await self.error(
+                ctx,
+                "A Base Role must be configured before creating "
+                "Booster Roles. Use `!br baserole @role`."
+            )
+
+        allowed, message = await self.can_create(
+            ctx, role_type
+        )
 
         if not allowed:
-            return await ctx.send(error)
+            return await self.error(ctx, message)
 
         if not await self.check_bot_permissions(ctx):
             return
@@ -260,13 +509,13 @@ class CustomRoles(commands.Cog):
 
             await ctx.author.add_roles(
                 role,
-                reason="Role ownership"
+                reason="Yunoria role ownership"
             )
 
             DB.execute("""
                 INSERT INTO role_registry
-                (guild_id, owner_id, role_id, role_type)
-                VALUES (?, ?, ?, ?)
+                (guild_id, owner_id, role_id, role_type, is_linked)
+                VALUES (?, ?, ?, ?, 0)
             """, (
                 ctx.guild.id,
                 ctx.author.id,
@@ -287,7 +536,8 @@ class CustomRoles(commands.Cog):
                 except discord.HTTPException:
                     pass
 
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "This role could not be registered. Try again."
             )
 
@@ -302,20 +552,209 @@ class CustomRoles(commands.Cog):
                 except discord.HTTPException:
                     pass
 
-            return await ctx.send(
-                "Hikari cannot create or assign this role. "
+            return await self.error(
+                ctx,
+                "Yunoria cannot create or assign this role. "
                 "Check its permissions and role hierarchy."
             )
 
         except discord.HTTPException:
             DB.rollback()
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Discord encountered an error while creating the role."
             )
 
-        await ctx.send(
-            f"Your **{role_type.upper()}** role "
-            f"{role.mention} has been created!"
+        if role_type == "br":
+            organized, message = await self.organize_booster_roles(
+                ctx.guild
+            )
+
+            await self.success(
+                ctx,
+                f"Your **BR** {role.mention} has been created!\n\n"
+                f"{message}"
+            )
+        else:
+            await self.success(
+                ctx,
+                f"Your **CR** {role.mention} has been created!"
+            )
+
+    # ==================================================
+    # CUSTOM ROLE LINK
+    # ==================================================
+
+    async def link_role(self, ctx, member, role):
+        if not await self.is_exempt(ctx.author):
+            return await self.error(
+                ctx,
+                "Only the server owner and administrators "
+                "can link existing roles."
+            )
+
+        if role.is_default() or role.managed:
+            return await self.error(
+                ctx,
+                "This role cannot be linked."
+            )
+
+        if not self.bot_can_manage(ctx.guild, role):
+            return await self.error(
+                ctx,
+                "Yunoria cannot manage this role. "
+                "Check its hierarchy."
+            )
+
+        if not self.get_base_role(ctx.guild):
+            return await self.error(
+                ctx,
+                "Configure a Base Role first using `!br baserole @role`."
+            )
+
+        if self.get_owned_role(
+            ctx.guild.id, member.id, "br"
+        ):
+            return await self.error(
+                ctx,
+                f"{member.mention} already has a registered BR."
+            )
+
+        existing_role = DB.execute("""
+            SELECT owner_id, role_type
+            FROM role_registry
+            WHERE guild_id = ? AND role_id = ?
+        """, (ctx.guild.id, role.id)).fetchone()
+
+        if existing_role:
+            return await self.error(
+                ctx,
+                "This role is already registered in the BR/CR system."
+            )
+
+        if member.bot:
+            return await self.error(
+                ctx,
+                "Bot accounts cannot receive linked BR ownership."
+            )
+
+        try:
+            if role not in member.roles:
+                await member.add_roles(
+                    role,
+                    reason=f"BR linked by {ctx.author}"
+                )
+
+            DB.execute("""
+                INSERT INTO role_registry
+                (guild_id, owner_id, role_id, role_type, is_linked)
+                VALUES (?, ?, ?, 'br', 1)
+            """, (
+                ctx.guild.id,
+                member.id,
+                role.id
+            ))
+
+            DB.commit()
+
+        except sqlite3.IntegrityError:
+            DB.rollback()
+            return await self.error(
+                ctx,
+                "This role or member already has a BR registration."
+            )
+
+        except discord.Forbidden:
+            DB.rollback()
+            return await self.error(
+                ctx,
+                "Yunoria cannot assign or link this role."
+            )
+
+        except discord.HTTPException:
+            DB.rollback()
+            return await self.error(
+                ctx,
+                "Discord encountered an error while linking the role."
+            )
+
+        organized, message = await self.organize_booster_roles(
+            ctx.guild
+        )
+
+        await self.success(
+            ctx,
+            f"Successfully linked {role.mention} to {member.mention} "
+            "as their Booster Role.\n\n"
+            f"{message}"
+        )
+
+    async def unlink_role(self, ctx, member):
+        if not await self.is_exempt(ctx.author):
+            return await self.error(
+                ctx,
+                "Only the server owner and administrators "
+                "can unlink existing roles."
+            )
+
+        record = self.get_owned_record(
+            ctx.guild.id, member.id, "br"
+        )
+
+        if not record:
+            return await self.error(
+                ctx,
+                "This member does not have a registered BR."
+            )
+
+        if not record["is_linked"]:
+            return await self.error(
+                ctx,
+                "This member's BR was created through the bot, "
+                "not linked from an existing role."
+            )
+
+        role = ctx.guild.get_role(record["role_id"])
+
+        if role and not self.bot_can_manage(ctx.guild, role):
+            return await self.error(
+                ctx,
+                "Yunoria cannot manage this role."
+            )
+
+        try:
+            if role and role in member.roles:
+                await member.remove_roles(
+                    role,
+                    reason=f"BR link removed by {ctx.author}"
+                )
+
+        except discord.Forbidden:
+            return await self.error(
+                ctx,
+                "Yunoria cannot remove this role from the member."
+            )
+
+        except discord.HTTPException:
+            return await self.error(
+                ctx,
+                "Discord failed to remove the role."
+            )
+
+        self.cleanup_role(
+            ctx.guild.id,
+            record["role_id"]
+        )
+
+        organized, message = await self.organize_booster_roles(
+            ctx.guild
+        )
+
+        await self.success(
+            ctx,
+            f"Unlinked the BR from {member.mention}.\n"
+            "The original server role was preserved.\n\n"
+            f"{message}"
         )
 
     # ==================================================
@@ -331,7 +770,9 @@ class CustomRoles(commands.Cog):
         name = name.strip()[:100]
 
         if not name:
-            return await ctx.send("Please provide a valid name.")
+            return await self.error(
+                ctx, "Please provide a valid name."
+            )
 
         try:
             await role.edit(
@@ -339,15 +780,28 @@ class CustomRoles(commands.Cog):
                 reason=f"Renamed by {ctx.author}"
             )
 
-            await ctx.send(
-                f"Your role has been renamed to **{name}**."
+            if role_type == "br":
+                organized, message = await self.organize_booster_roles(
+                    ctx.guild
+                )
+            else:
+                message = "Your role name has been updated."
+
+            await self.success(
+                ctx,
+                f"Your role has been renamed to **{name}**.\n\n"
+                f"{message}"
             )
 
         except discord.Forbidden:
-            await ctx.send("Hikari cannot rename this role.")
+            await self.error(
+                ctx, "Yunoria cannot rename this role."
+            )
 
         except discord.HTTPException:
-            await ctx.send("Failed to rename the role.")
+            await self.error(
+                ctx, "Failed to rename the role."
+            )
 
     # ==================================================
     # ICON
@@ -365,20 +819,33 @@ class CustomRoles(commands.Cog):
                 reason=f"Icon changed by {ctx.author}"
             )
 
-            await ctx.send("Your role icon has been updated.")
+            await self.success(
+                ctx, "Your role icon has been updated."
+            )
 
         except discord.Forbidden:
-            await ctx.send("Hikari cannot change this role icon.")
+            await self.error(
+                ctx, "Yunoria cannot change this role icon."
+            )
 
         except (discord.HTTPException, TypeError, ValueError):
-            await ctx.send(
+            await self.error(
+                ctx,
                 "The icon could not be applied. "
                 "Check server role-icon support and the emoji."
             )
 
     # ==================================================
-    # COLOR
+    # GRADIENT COLORS
     # ==================================================
+
+    def parse_hex(self, value):
+        value = value.strip().lstrip("#")
+
+        if not re.fullmatch(r"[0-9A-Fa-f]{6}", value):
+            return None
+
+        return int(value, 16)
 
     async def change_color(self, ctx, role_type, *colors):
         role = await self.prepare_role(ctx, role_type)
@@ -386,34 +853,111 @@ class CustomRoles(commands.Cog):
         if not role:
             return
 
-        if len(colors) != 1:
-            return await ctx.send(
-                "Please provide one HEX color. "
-                "Discord native roles support one solid color."
+        if len(colors) not in (1, 2):
+            return await self.error(
+                ctx,
+                "Provide one or two HEX colors.\n\n"
+                "**Examples:**\n"
+                "`!br color #FF69B4`\n"
+                "`!br color #FF69B4 #8A2BE2`"
             )
 
-        hex_color = colors[0].lstrip("#")
+        parsed = [self.parse_hex(c) for c in colors]
 
-        if not re.fullmatch(r"[0-9A-Fa-f]{6}", hex_color):
-            return await ctx.send(
-                "Invalid HEX color. Example: `#5865F2`"
+        if any(color is None for color in parsed):
+            return await self.error(
+                ctx,
+                "Invalid HEX color. Example: `#5865F2`."
             )
+
+        if len(parsed) == 2:
+            if "ENHANCED_ROLE_COLORS" not in ctx.guild.features:
+                return await self.error(
+                    ctx,
+                    "This server does not have Discord's "
+                    "**Enhanced Role Colors** feature. "
+                    "Gradient colors cannot be applied here."
+                )
+
+            if not hasattr(role, "edit"):
+                return await self.error(
+                    ctx,
+                    "Your Discord library does not support role editing."
+                )
 
         try:
-            await role.edit(
-                colour=discord.Colour(int(hex_color, 16)),
-                reason=f"Color changed by {ctx.author}"
-            )
+            edit_parameters = inspect.signature(
+                role.edit
+            ).parameters
 
-            await ctx.send(
-                f"Role color updated to `#{hex_color.upper()}`."
-            )
+            if len(parsed) == 2:
+                if (
+                    "secondary_colour" not in edit_parameters
+                    and "secondary_color" not in edit_parameters
+                ):
+                    return await self.error(
+                        ctx,
+                        "Gradient colors require discord.py 2.6 or newer. "
+                        "Please update your library."
+                    )
+
+                secondary_parameter = (
+                    "secondary_colour"
+                    if "secondary_colour" in edit_parameters
+                    else "secondary_color"
+                )
+
+                await role.edit(
+                    colour=discord.Colour(parsed[0]),
+                    **{
+                        secondary_parameter:
+                            discord.Colour(parsed[1])
+                    },
+                    reason=f"Gradient changed by {ctx.author}"
+                )
+
+                result = (
+                    f"**Gradient applied!**\n"
+                    f"First color: `#{parsed[0]:06X}`\n"
+                    f"Second color: `#{parsed[1]:06X}`"
+                )
+
+            else:
+                secondary_parameter = (
+                    "secondary_colour"
+                    if "secondary_colour" in edit_parameters
+                    else "secondary_color"
+                )
+
+                kwargs = {
+                    "colour": discord.Colour(parsed[0]),
+                    "reason": f"Color changed by {ctx.author}"
+                }
+
+                if secondary_parameter in edit_parameters:
+                    kwargs[secondary_parameter] = None
+
+                await role.edit(**kwargs)
+
+                result = (
+                    f"Solid role color updated to "
+                    f"`#{parsed[0]:06X}`.\n"
+                    "Any previous gradient has been removed."
+                )
+
+            await self.success(ctx, result)
 
         except discord.Forbidden:
-            await ctx.send("Hikari cannot change this role's color.")
+            await self.error(
+                ctx, "Yunoria cannot change this role's color."
+            )
 
-        except discord.HTTPException:
-            await ctx.send("Failed to change the role color.")
+        except (discord.HTTPException, TypeError, ValueError):
+            await self.error(
+                ctx,
+                "Failed to apply the role color. "
+                "Check your Discord version and server features."
+            )
 
     # ==================================================
     # DELETE
@@ -425,21 +969,51 @@ class CustomRoles(commands.Cog):
         if not role:
             return
 
+        linked = self.is_linked_role(
+            ctx.guild.id, ctx.author.id, role_type
+        )
+
         try:
-            await role.delete(
-                reason=f"Deleted by {ctx.author}"
-            )
+            if linked:
+                # Preserve existing server roles.
+                if role in ctx.author.roles:
+                    await ctx.author.remove_roles(
+                        role,
+                        reason="Linked BR unregistered"
+                    )
+            else:
+                await role.delete(
+                    reason=f"Deleted by {ctx.author}"
+                )
 
         except discord.Forbidden:
-            return await ctx.send("Hikari cannot delete this role.")
+            return await self.error(
+                ctx, "Yunoria cannot remove this role."
+            )
 
         except discord.HTTPException:
-            return await ctx.send("Failed to delete this role.")
+            return await self.error(
+                ctx, "Failed to remove this role."
+            )
 
         self.cleanup_role(ctx.guild.id, role.id)
 
-        await ctx.send(
-            f"Your {role_type.upper()} role has been deleted."
+        if role_type == "br":
+            organized, message = await self.organize_booster_roles(
+                ctx.guild
+            )
+        else:
+            message = "Your custom role registration was removed."
+
+        await self.success(
+            ctx,
+            (
+                "Your linked Booster Role has been unregistered. "
+                "The original server role was preserved."
+                if linked else
+                f"Your {role_type.upper()} role has been deleted."
+            )
+            + f"\n\n{message}"
         )
 
     # ==================================================
@@ -448,28 +1022,39 @@ class CustomRoles(commands.Cog):
 
     async def send_role_list(self, ctx, role_type, page=1):
         records = DB.execute("""
-            SELECT owner_id, role_id
+            SELECT owner_id, role_id, is_linked
             FROM role_registry
-            WHERE guild_id = ? AND role_type = ?
-            ORDER BY role_id
+            WHERE guild_id = ?
+            AND role_type = ?
         """, (ctx.guild.id, role_type)).fetchall()
 
         valid = []
 
-        for owner_id, role_id in records:
-            role = ctx.guild.get_role(role_id)
+        for record in records:
+            role = ctx.guild.get_role(record["role_id"])
 
             if role:
-                valid.append((owner_id, role))
+                valid.append((
+                    record["owner_id"],
+                    role,
+                    bool(record["is_linked"])
+                ))
             else:
-                self.cleanup_role(ctx.guild.id, role_id)
+                self.cleanup_role(
+                    ctx.guild.id, record["role_id"]
+                )
+
+        valid.sort(
+            key=lambda item: (item[1].name.casefold(), item[1].id)
+        )
 
         per_page = 10
         total = len(valid)
         pages = max(1, math.ceil(total / per_page))
 
         if page < 1 or page > pages:
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 f"Invalid page. Available pages: 1-{pages}."
             )
 
@@ -484,27 +1069,30 @@ class CustomRoles(commands.Cog):
         )
 
         embed = discord.Embed(
-            title=f"HIKARI | {title}",
+            title=f"YUNORIA | {title}",
             description=f"Registered {role_type.upper()} roles.",
-            color=discord.Color.blurple()
+            color=self.EMBED_COLOR
         )
 
         if not selected:
-            embed.description = "There are currently no registered roles."
+            embed.description = (
+                "There are currently no registered roles."
+            )
 
-        for owner_id, role in selected:
+        for owner_id, role, linked in selected:
             embed.add_field(
                 name=role.name,
                 value=(
                     f"Role: {role.mention}\n"
-                    f"Created by: <@{owner_id}>\n"
-                    f"Color: `#{role.colour.value:06X}`"
+                    f"Owner: <@{owner_id}>\n"
+                    f"Color: `#{role.colour.value:06X}`\n"
+                    f"Type: {'Linked' if linked else 'Created'}"
                 ),
                 inline=False
             )
 
         embed.set_footer(
-            text=f"Total roles: {total} | Page {page}/{pages}"
+            text=f"Total roles: {total} | Page {page}/{pages} | Yunoria"
         )
 
         await ctx.send(embed=embed)
@@ -519,7 +1107,8 @@ class CustomRoles(commands.Cog):
         )
 
         if not role:
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "You don't own a role in this category."
             )
 
@@ -533,7 +1122,8 @@ class CustomRoles(commands.Cog):
         pages = max(1, math.ceil(total / per_page))
 
         if page < 1 or page > pages:
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 f"Invalid page. Available pages: 1-{pages}."
             )
 
@@ -548,48 +1138,52 @@ class CustomRoles(commands.Cog):
         )
 
         embed = discord.Embed(
-            title=f"HIKARI | {title}",
+            title=f"YUNORIA | {title}",
             description=(
                 f"Role: {role.mention}\n"
                 f"Owner: {ctx.author.mention}\n"
                 f"Total members: **{total}**"
             ),
-            color=role.colour
+            color=self.EMBED_COLOR
         )
 
-        if selected:
-            entries = []
+        entries = []
 
-            for index, member in enumerate(
-                selected,
-                start=(page - 1) * per_page + 1
-            ):
-                entries.append(
-                    f"**{index}.** {member.display_name} "
-                    f"({member.mention})"
-                )
-
-            embed.add_field(
-                name="Members",
-                value="\n".join(entries),
-                inline=False
-            )
-        else:
-            embed.add_field(
-                name="Members",
-                value="No members currently have this role.",
-                inline=False
+        for index, member in enumerate(
+            selected,
+            start=(page - 1) * per_page + 1
+        ):
+            entries.append(
+                f"**{index}.** {member.display_name} "
+                f"({member.mention})"
             )
 
-        embed.set_footer(text=f"Page {page}/{pages}")
+        embed.add_field(
+            name="Members",
+            value=(
+                "\n".join(entries)
+                if entries else
+                "No members currently have this role."
+            ),
+            inline=False
+        )
+
+        embed.set_footer(
+            text=f"Page {page}/{pages} | Yunoria"
+        )
 
         try:
             await ctx.author.send(embed=embed)
-            await ctx.send("Your member directory has been sent to your DMs.")
+
+            await self.success(
+                ctx,
+                "Your member directory has been sent to your DMs."
+            )
 
         except discord.Forbidden:
-            await ctx.send(
-                "I couldn't DM you. Please enable server DMs and try again."
+            await self.error(
+                ctx,
+                "I couldn't DM you. Please enable server DMs."
             )
 
     # ==================================================
@@ -607,7 +1201,9 @@ class CustomRoles(commands.Cog):
                     reference.message_id
                 )
 
-                member = ctx.guild.get_member(message.author.id)
+                member = ctx.guild.get_member(
+                    message.author.id
+                )
 
                 if member and not member.bot:
                     targets.append(member)
@@ -627,7 +1223,8 @@ class CustomRoles(commands.Cog):
         targets = await self.resolve_targets(ctx, members)
 
         if not targets:
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Mention members or reply to a member's message."
             )
 
@@ -641,7 +1238,9 @@ class CustomRoles(commands.Cog):
 
         for member in targets:
             if role in member.roles:
-                shared.append(member.mention + " (already has role)")
+                shared.append(
+                    member.mention + " (already has role)"
+                )
                 continue
 
             try:
@@ -654,7 +1253,11 @@ class CustomRoles(commands.Cog):
                     INSERT OR IGNORE INTO role_shares
                     (guild_id, role_id, member_id)
                     VALUES (?, ?, ?)
-                """, (ctx.guild.id, role.id, member.id))
+                """, (
+                    ctx.guild.id,
+                    role.id,
+                    member.id
+                ))
 
                 DB.commit()
                 shared.append(member.mention)
@@ -665,18 +1268,26 @@ class CustomRoles(commands.Cog):
         result = []
 
         if shared:
-            result.append("**Shared with:** " + ", ".join(shared))
+            result.append(
+                "**Shared with:** " + ", ".join(shared)
+            )
 
         if failed:
-            result.append("**Failed:** " + ", ".join(failed))
+            result.append(
+                "**Failed:** " + ", ".join(failed)
+            )
 
-        await ctx.send("\n".join(result) or "No changes made.")
+        await self.success(
+            ctx,
+            "\n".join(result) or "No changes made."
+        )
 
     async def unshare_role(self, ctx, members):
         targets = await self.resolve_targets(ctx, members)
 
         if not targets:
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Mention members or reply to a member's message."
             )
 
@@ -698,8 +1309,14 @@ class CustomRoles(commands.Cog):
 
                 DB.execute("""
                     DELETE FROM role_shares
-                    WHERE guild_id = ? AND role_id = ? AND member_id = ?
-                """, (ctx.guild.id, role.id, member.id))
+                    WHERE guild_id = ?
+                    AND role_id = ?
+                    AND member_id = ?
+                """, (
+                    ctx.guild.id,
+                    role.id,
+                    member.id
+                ))
 
                 DB.commit()
                 removed.append(member.mention)
@@ -710,12 +1327,19 @@ class CustomRoles(commands.Cog):
         result = []
 
         if removed:
-            result.append("**Access removed from:** " + ", ".join(removed))
+            result.append(
+                "**Access removed from:** " + ", ".join(removed)
+            )
 
         if failed:
-            result.append("**Failed:** " + ", ".join(failed))
+            result.append(
+                "**Failed:** " + ", ".join(failed)
+            )
 
-        await ctx.send("\n".join(result) or "No changes made.")
+        await self.success(
+            ctx,
+            "\n".join(result) or "No changes made."
+        )
 
     # ==================================================
     # ACCESS CONFIGURATION
@@ -723,13 +1347,15 @@ class CustomRoles(commands.Cog):
 
     async def set_required_role(self, ctx, role_type, role):
         if not await self.is_exempt(ctx.author):
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Only the server owner and administrators "
                 "can configure role requirements."
             )
 
         if role.is_default():
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "You cannot use @everyone as the required role."
             )
 
@@ -739,30 +1365,38 @@ class CustomRoles(commands.Cog):
             VALUES (?, ?, ?)
             ON CONFLICT(guild_id, role_type)
             DO UPDATE SET access_role_id = excluded.access_role_id
-        """, (ctx.guild.id, role_type, role.id))
+        """, (
+            ctx.guild.id,
+            role_type,
+            role.id
+        ))
 
         DB.commit()
 
-        await ctx.send(
+        await self.success(
+            ctx,
             f"Required {role_type.upper()} access role "
             f"set to {role.mention}."
         )
 
     async def remove_required_role(self, ctx, role_type):
         if not await self.is_exempt(ctx.author):
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Only the server owner and administrators "
                 "can configure role requirements."
             )
 
         DB.execute("""
             DELETE FROM role_access
-            WHERE guild_id = ? AND role_type = ?
+            WHERE guild_id = ?
+            AND role_type = ?
         """, (ctx.guild.id, role_type))
 
         DB.commit()
 
-        await ctx.send(
+        await self.success(
+            ctx,
             f"The {role_type.upper()} access requirement has been removed."
         )
 
@@ -773,19 +1407,32 @@ class CustomRoles(commands.Cog):
     @commands.group(name="br", invoke_without_command=True)
     @commands.guild_only()
     async def br(self, ctx):
-        await ctx.send(
-            "**BOOSTER ROLE COMMANDS**\n"
+        await self.information(
+            ctx,
+            "**CREATE & MANAGE**\n"
             "`!br create <name>`\n"
             "`!br rename <name>`\n"
             "`!br icon <emoji>`\n"
-            "`!br color <hex>`\n"
+            "`!br color <hex1> [hex2]`\n"
+            "`!br delete`\n\n"
+
+            "**SHARING**\n"
             "`!br share @members`\n"
-            "`!br unshare @members`\n"
-            "`!br delete`\n"
+            "`!br unshare @members`\n\n"
+
+            "**DIRECTORIES**\n"
             "`!br list [page]`\n"
-            "`!br members [page]`\n"
+            "`!br members [page]`\n\n"
+
+            "**ADMINISTRATION**\n"
+            "`!br baserole @role`\n"
+            "`!br removebaserole`\n"
+            "`!br link @member @role`\n"
+            "`!br unlink @member`\n"
             "`!br requiredrole @role`\n"
-            "`!br removerequiredrole`"
+            "`!br removerequiredrole`\n"
+            "`!br organize`",
+            "BOOSTER ROLE COMMANDS"
         )
 
     @br.command(name="create")
@@ -818,17 +1465,61 @@ class CustomRoles(commands.Cog):
 
     @br.command(name="share")
     async def br_share(
-        self, ctx,
+        self,
+        ctx,
         members: commands.Greedy[discord.Member]
     ):
         await self.share_role(ctx, members)
 
     @br.command(name="unshare")
     async def br_unshare(
-        self, ctx,
+        self,
+        ctx,
         members: commands.Greedy[discord.Member]
     ):
         await self.unshare_role(ctx, members)
+
+    @br.command(name="baserole")
+    async def br_baserole(self, ctx, role: discord.Role):
+        await self.set_base_role(ctx, role)
+
+    @br.command(name="removebaserole")
+    async def br_removebaserole(self, ctx):
+        await self.remove_base_role(ctx)
+
+    @br.command(name="link")
+    async def br_link(
+        self,
+        ctx,
+        member: discord.Member,
+        role: discord.Role
+    ):
+        await self.link_role(ctx, member, role)
+
+    @br.command(name="unlink")
+    async def br_unlink(
+        self,
+        ctx,
+        member: discord.Member
+    ):
+        await self.unlink_role(ctx, member)
+
+    @br.command(name="organize")
+    async def br_organize(self, ctx):
+        if not await self.is_exempt(ctx.author):
+            return await self.error(
+                ctx,
+                "Only administrators can reorganize Booster Roles."
+            )
+
+        success, message = await self.organize_booster_roles(
+            ctx.guild
+        )
+
+        if success:
+            await self.success(ctx, message)
+        else:
+            await self.error(ctx, message)
 
     @br.command(name="requiredrole")
     async def br_requiredrole(self, ctx, role: discord.Role):
@@ -845,17 +1536,23 @@ class CustomRoles(commands.Cog):
     @commands.group(name="cr", invoke_without_command=True)
     @commands.guild_only()
     async def cr(self, ctx):
-        await ctx.send(
-            "**CUSTOM ROLE COMMANDS**\n"
+        await self.information(
+            ctx,
+            "**CREATE & MANAGE**\n"
             "`!cr create <name>`\n"
             "`!cr rename <name>`\n"
             "`!cr icon <emoji>`\n"
-            "`!cr color <hex>`\n"
-            "`!cr delete`\n"
+            "`!cr color <hex1> [hex2]`\n"
+            "`!cr delete`\n\n"
+
+            "**DIRECTORIES**\n"
             "`!cr list [page]`\n"
-            "`!cr members [page]`\n"
+            "`!cr members [page]`\n\n"
+
+            "**ADMINISTRATION**\n"
             "`!cr requiredrole @role`\n"
-            "`!cr removerequiredrole`"
+            "`!cr removerequiredrole`",
+            "CUSTOM ROLE COMMANDS"
         )
 
     @cr.command(name="create")
@@ -900,17 +1597,20 @@ class CustomRoles(commands.Cog):
 
     async def cog_command_error(self, ctx, error):
         if isinstance(error, commands.MissingRequiredArgument):
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 f"Missing argument: `{error.param.name}`."
             )
 
         if isinstance(error, commands.BadArgument):
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "Invalid argument. Please check the command format."
             )
 
         if isinstance(error, commands.NoPrivateMessage):
-            return await ctx.send(
+            return await self.error(
+                ctx,
                 "This command can only be used inside a server."
             )
 
@@ -918,12 +1618,14 @@ class CustomRoles(commands.Cog):
             original = error.original
 
             if isinstance(original, discord.Forbidden):
-                return await ctx.send(
-                    "Hikari lacks the required Discord permissions."
+                return await self.error(
+                    ctx,
+                    "Yunoria lacks the required Discord permissions."
                 )
 
             if isinstance(original, discord.HTTPException):
-                return await ctx.send(
+                return await self.error(
+                    ctx,
                     "Discord encountered an error. Please try again."
                 )
 
@@ -938,4 +1640,3 @@ class CustomRoles(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(CustomRoles(bot))
-
