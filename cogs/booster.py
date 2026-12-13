@@ -1,4 +1,3 @@
-
 import sqlite3
 import discord
 from datetime import datetime, timezone, timedelta
