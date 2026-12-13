@@ -19,7 +19,6 @@ CREATE TABLE IF NOT EXISTS booster_config (
 )
 """)
 
-# Migrate older booster database.
 columns = {
     row[1] for row in DB.execute(
         "PRAGMA table_info(booster_config)"
@@ -47,8 +46,6 @@ CREATE TABLE IF NOT EXISTS verification_requests (
 
 DB.commit()
 
-
-# This is the SAME database used by custom_roles.py.
 ROLE_DB = sqlite3.connect("hikari_custom_roles.sqlite3")
 
 
@@ -61,7 +58,9 @@ WHITE = discord.Color.from_rgb(255, 255, 255)
 
 
 def current_time():
-    return datetime.now(PHT).strftime("%B %d, %Y | %I:%M %p")
+    return datetime.now(PHT).strftime(
+        "%B %d, %Y | %I:%M %p"
+    )
 
 
 def response_embed(description, title=None):
@@ -71,14 +70,12 @@ def response_embed(description, title=None):
         color=WHITE
     )
 
-    embed.set_footer(
-        text=f"Hikari | {current_time()}"
-    )
+    set_yunoria_footer(embed)
 
     return embed
 
 
-def set_hikari_footer(embed, text="Hikari"):
+def set_yunoria_footer(embed, text="Yunoria"):
     embed.set_footer(
         text=f"{text} | {current_time()}"
     )
@@ -139,7 +136,7 @@ class Booster(commands.Cog):
         self.bot = bot
 
     # ==================================================
-    # RESTORE PENDING BUTTONS AFTER RESTART
+    # RESTORE PENDING BUTTONS
     # ==================================================
 
     async def cog_load(self):
@@ -222,14 +219,12 @@ class Booster(commands.Cog):
     @commands.Cog.listener()
     async def on_member_update(self, before, after):
 
-        # Member started boosting.
         if (
             before.premium_since is None
             and after.premium_since is not None
         ):
             await self.create_verification_request(after)
 
-        # Member stopped boosting.
         elif (
             before.premium_since is not None
             and after.premium_since is None
@@ -252,7 +247,6 @@ class Booster(commands.Cog):
         if not isinstance(channel, discord.TextChannel):
             return
 
-        # Prevent duplicate pending requests.
         existing = DB.execute("""
             SELECT id
             FROM verification_requests
@@ -313,7 +307,11 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        set_hikari_footer(embed, "Yunoria | Booster Verification")
+
+        set_yunoria_footer(
+            embed,
+            "Yunoria | Booster Verification"
+        )
 
         view = VerificationView(self, request_id)
 
@@ -349,6 +347,7 @@ class Booster(commands.Cog):
             )
 
         except (discord.Forbidden, discord.HTTPException) as error:
+
             DB.execute("""
                 DELETE FROM verification_requests
                 WHERE id = ?
@@ -357,7 +356,7 @@ class Booster(commands.Cog):
             DB.commit()
 
             print(
-                f"[BOOSTER] Could not create verification request: {error}"
+                f"[YUNORIA BOOSTER] Could not create verification request: {error}"
             )
 
     # ==================================================
@@ -427,12 +426,12 @@ class Booster(commands.Cog):
             )
 
         guild = interaction.guild
-
         member = guild.get_member(member_id)
 
         if member is None:
             try:
                 member = await guild.fetch_member(member_id)
+
             except discord.NotFound:
                 return await interaction.response.send_message(
                     embed=response_embed(
@@ -440,6 +439,7 @@ class Booster(commands.Cog):
                     ),
                     ephemeral=True
                 )
+
             except discord.HTTPException:
                 return await interaction.response.send_message(
                     embed=response_embed(
@@ -456,7 +456,6 @@ class Booster(commands.Cog):
 
         if approved:
 
-            # Make sure the member is still boosting.
             if member.premium_since is None:
                 return await interaction.followup.send(
                     embed=response_embed(
@@ -497,7 +496,7 @@ class Booster(commands.Cog):
             ):
                 return await interaction.followup.send(
                     embed=response_embed(
-                        "Hikari cannot assign the BR access role. "
+                        "Yunoria cannot assign the BR access role. "
                         "Check its Manage Roles permission and role hierarchy."
                     ),
                     ephemeral=True
@@ -513,7 +512,7 @@ class Booster(commands.Cog):
             except discord.Forbidden:
                 return await interaction.followup.send(
                     embed=response_embed(
-                        "Hikari does not have permission to assign "
+                        "Yunoria does not have permission to assign "
                         "the BR access role."
                     ),
                     ephemeral=True
@@ -597,7 +596,11 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        set_hikari_footer(embed, "Hikari | Booster Verification")
+
+        set_yunoria_footer(
+            embed,
+            "Yunoria | Booster Verification"
+        )
 
         try:
             await interaction.message.edit(
@@ -653,12 +656,19 @@ class Booster(commands.Cog):
         )
 
         embed.set_thumbnail(url=member.display_avatar.url)
-        set_hikari_footer(embed, "Hikari | Booster Tracker")
+
+        set_yunoria_footer(
+            embed,
+            "Yunoria | Booster Tracker"
+        )
 
         try:
             await channel.send(embed=embed)
+
         except discord.HTTPException as error:
-            print(f"[BOOSTER] Boost-ended notification failed: {error}")
+            print(
+                f"[YUNORIA BOOSTER] Boost-ended notification failed: {error}"
+            )
 
     # ==================================================
     # CONFIGURATION COMMANDS
@@ -730,10 +740,7 @@ class Booster(commands.Cog):
             WHERE guild_id = ?
         """, (role.id, ctx.guild.id))
 
-        if DB.execute("""
-            SELECT changes()
-        """).fetchone()[0] == 0:
-
+        if DB.execute("SELECT changes()").fetchone()[0] == 0:
             return await ctx.send(
                 embed=response_embed(
                     "Set the notification channel first using "
@@ -809,11 +816,16 @@ class Booster(commands.Cog):
 
         embed.add_field(
             name="Verification Staff",
-            value=staff_role.mention if staff_role else "Manage Server permission",
+            value=(
+                staff_role.mention
+                if staff_role
+                else "Manage Server permission"
+            ),
             inline=False
         )
 
         access_role_id = self.get_access_role(ctx.guild.id)
+
         access_role = (
             ctx.guild.get_role(access_role_id)
             if access_role_id else None
@@ -821,11 +833,15 @@ class Booster(commands.Cog):
 
         embed.add_field(
             name="BR Access Role",
-            value=access_role.mention if access_role else "Not configured",
+            value=(
+                access_role.mention
+                if access_role
+                else "Not configured"
+            ),
             inline=False
         )
 
-        set_hikari_footer(embed)
+        set_yunoria_footer(embed)
 
         await ctx.send(embed=embed)
 
@@ -859,17 +875,21 @@ class Booster(commands.Cog):
         embed = discord.Embed(
             title="BOOSTER TRACKER TEST",
             description=(
-                "Yunooria's booster verification notification system "
+                "Yunoria's booster verification notification system "
                 "is working!"
             ),
             color=WHITE,
             timestamp=discord.utils.utcnow()
         )
 
-        set_hikari_footer(embed, "Hikari | Booster Tracker")
+        set_yunoria_footer(
+            embed,
+            "Yunoria | Booster Tracker"
+        )
 
         try:
             await channel.send(embed=embed)
+
             await ctx.send(
                 embed=response_embed(
                     "Test notification sent successfully."
@@ -922,8 +942,10 @@ class Booster(commands.Cog):
 
         if not records:
             embed.description = "No verification records found."
+
         else:
             for record in records:
+
                 (
                     request_id,
                     member_id,
@@ -945,7 +967,10 @@ class Booster(commands.Cog):
                     inline=False
                 )
 
-        set_hikari_footer(embed, "Yunoria | Booster Verification")
+        set_yunoria_footer(
+            embed,
+            "Yunoria | Booster Verification"
+        )
 
         await ctx.send(embed=embed)
 
@@ -986,3 +1011,4 @@ class Booster(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Booster(bot))
+
