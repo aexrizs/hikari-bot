@@ -1,3 +1,4 @@
+
 import sqlite3
 import discord
 from discord.ext import commands
@@ -48,6 +49,21 @@ DB.commit()
 
 # This is the SAME database used by custom_roles.py.
 ROLE_DB = sqlite3.connect("hikari_custom_roles.sqlite3")
+
+
+# ==================================================
+# EMBED HELPER
+# ==================================================
+
+WHITE = discord.Color.from_rgb(255, 255, 255)
+
+
+def response_embed(description, title=None):
+    return discord.Embed(
+        title=title,
+        description=description,
+        color=WHITE
+    )
 
 
 # ==================================================
@@ -247,7 +263,7 @@ class Booster(commands.Cog):
                 "Staff must manually verify whether this member "
                 "meets the server's booster requirement."
             ),
-            color=discord.Color.orange(),
+            color=WHITE,
             timestamp=discord.utils.utcnow()
         )
 
@@ -341,7 +357,9 @@ class Booster(commands.Cog):
             interaction.user, discord.Member
         ):
             return await interaction.response.send_message(
-                "This action can only be used inside a server.",
+                embed=response_embed(
+                    "This action can only be used inside a server."
+                ),
                 ephemeral=True
             )
 
@@ -349,7 +367,9 @@ class Booster(commands.Cog):
 
         if not self.is_authorized_staff(staff):
             return await interaction.response.send_message(
-                "You are not authorized to review booster requests.",
+                embed=response_embed(
+                    "You are not authorized to review booster requests."
+                ),
                 ephemeral=True
             )
 
@@ -357,7 +377,9 @@ class Booster(commands.Cog):
 
         if not request:
             return await interaction.response.send_message(
-                "This verification request does not exist.",
+                embed=response_embed(
+                    "This verification request does not exist."
+                ),
                 ephemeral=True
             )
 
@@ -372,13 +394,17 @@ class Booster(commands.Cog):
 
         if guild_id != interaction.guild.id:
             return await interaction.response.send_message(
-                "This request belongs to another server.",
+                embed=response_embed(
+                    "This request belongs to another server."
+                ),
                 ephemeral=True
             )
 
         if status != "pending":
             return await interaction.response.send_message(
-                f"This request has already been **{status}**.",
+                embed=response_embed(
+                    f"This request has already been **{status}**."
+                ),
                 ephemeral=True
             )
 
@@ -391,12 +417,16 @@ class Booster(commands.Cog):
                 member = await guild.fetch_member(member_id)
             except discord.NotFound:
                 return await interaction.response.send_message(
-                    "This member is no longer in the server.",
+                    embed=response_embed(
+                        "This member is no longer in the server."
+                    ),
                     ephemeral=True
                 )
             except discord.HTTPException:
                 return await interaction.response.send_message(
-                    "Could not retrieve the member. Try again.",
+                    embed=response_embed(
+                        "Could not retrieve the member. Try again."
+                    ),
                     ephemeral=True
                 )
 
@@ -411,8 +441,10 @@ class Booster(commands.Cog):
             # Make sure the member is still boosting.
             if member.premium_since is None:
                 return await interaction.followup.send(
-                    "This member is no longer boosting. "
-                    "The request cannot be approved.",
+                    embed=response_embed(
+                        "This member is no longer boosting. "
+                        "The request cannot be approved."
+                    ),
                     ephemeral=True
                 )
 
@@ -420,8 +452,10 @@ class Booster(commands.Cog):
 
             if not access_role_id:
                 return await interaction.followup.send(
-                    "No BR access role is configured. "
-                    "Set one using `!br requiredrole @Role` first.",
+                    embed=response_embed(
+                        "No BR access role is configured. "
+                        "Set one using `!br requiredrole @Role` first."
+                    ),
                     ephemeral=True
                 )
 
@@ -429,8 +463,10 @@ class Booster(commands.Cog):
 
             if access_role is None:
                 return await interaction.followup.send(
-                    "The configured BR access role no longer exists. "
-                    "Please configure it again.",
+                    embed=response_embed(
+                        "The configured BR access role no longer exists. "
+                        "Please configure it again."
+                    ),
                     ephemeral=True
                 )
 
@@ -442,8 +478,10 @@ class Booster(commands.Cog):
                 or access_role >= bot_member.top_role
             ):
                 return await interaction.followup.send(
-                    "Hikari cannot assign the BR access role. "
-                    "Check its Manage Roles permission and role hierarchy.",
+                    embed=response_embed(
+                        "Hikari cannot assign the BR access role. "
+                        "Check its Manage Roles permission and role hierarchy."
+                    ),
                     ephemeral=True
                 )
 
@@ -456,14 +494,18 @@ class Booster(commands.Cog):
 
             except discord.Forbidden:
                 return await interaction.followup.send(
-                    "Hikari does not have permission to assign "
-                    "the BR access role.",
+                    embed=response_embed(
+                        "Hikari does not have permission to assign "
+                        "the BR access role."
+                    ),
                     ephemeral=True
                 )
 
             except discord.HTTPException:
                 return await interaction.followup.send(
-                    "Discord encountered an error assigning the role.",
+                    embed=response_embed(
+                        "Discord encountered an error assigning the role."
+                    ),
                     ephemeral=True
                 )
 
@@ -473,8 +515,6 @@ class Booster(commands.Cog):
                 f"{member.mention} has been approved by {staff.mention}.\n"
                 f"Access role granted: {access_role.mention}"
             )
-
-            color = discord.Color.green()
 
             title = "BOOSTER VERIFICATION APPROVED"
 
@@ -491,8 +531,6 @@ class Booster(commands.Cog):
                 f"was rejected by {staff.mention}.\n"
                 "No access role was granted."
             )
-
-            color = discord.Color.red()
 
             title = "BOOSTER VERIFICATION REJECTED"
 
@@ -518,7 +556,7 @@ class Booster(commands.Cog):
         embed = discord.Embed(
             title=title,
             description=result_text,
-            color=color,
+            color=WHITE,
             timestamp=discord.utils.utcnow()
         )
 
@@ -552,7 +590,9 @@ class Booster(commands.Cog):
             pass
 
         await interaction.followup.send(
-            f"Verification #{request_id} marked as **{new_status}**.",
+            embed=response_embed(
+                f"Verification #{request_id} marked as **{new_status}**."
+            ),
             ephemeral=True
         )
 
@@ -578,7 +618,7 @@ class Booster(commands.Cog):
                 f"{member.mention} is no longer boosting "
                 f"**{member.guild.name}**."
             ),
-            color=discord.Color.dark_grey(),
+            color=WHITE,
             timestamp=discord.utils.utcnow()
         )
 
@@ -613,15 +653,17 @@ class Booster(commands.Cog):
     @commands.guild_only()
     async def boostlog(self, ctx):
 
-        await ctx.send(
-            "**HIKARI | BOOSTER TRACKER**\n\n"
+        embed = response_embed(
             "`!boostlog set #channel`\n"
             "`!boostlog staffrole @role`\n"
             "`!boostlog disable`\n"
             "`!boostlog status`\n"
             "`!boostlog test`\n"
-            "`!boostlog history [member]`"
+            "`!boostlog history [member]`",
+            title="HIKARI | BOOSTER TRACKER"
         )
+
+        await ctx.send(embed=embed)
 
     # ==================================================
     # SET CHANNEL
@@ -646,8 +688,10 @@ class Booster(commands.Cog):
         DB.commit()
 
         await ctx.send(
-            f"Booster verification notifications will be sent to "
-            f"{channel.mention}."
+            embed=response_embed(
+                f"Booster verification notifications will be sent to "
+                f"{channel.mention}."
+            )
         )
 
     # ==================================================
@@ -673,14 +717,18 @@ class Booster(commands.Cog):
         """).fetchone()[0] == 0:
 
             return await ctx.send(
-                "Set the notification channel first using "
-                "`!boostlog set #channel`."
+                embed=response_embed(
+                    "Set the notification channel first using "
+                    "`!boostlog set #channel`."
+                )
             )
 
         DB.commit()
 
         await ctx.send(
-            f"Booster verification staff role set to {role.mention}."
+            embed=response_embed(
+                f"Booster verification staff role set to {role.mention}."
+            )
         )
 
     # ==================================================
@@ -699,7 +747,9 @@ class Booster(commands.Cog):
         DB.commit()
 
         await ctx.send(
-            "Booster tracking notifications have been disabled."
+            embed=response_embed(
+                "Booster tracking notifications have been disabled."
+            )
         )
 
     # ==================================================
@@ -714,7 +764,9 @@ class Booster(commands.Cog):
 
         if not config:
             return await ctx.send(
-                "Booster tracking is currently disabled."
+                embed=response_embed(
+                    "Booster tracking is currently disabled."
+                )
             )
 
         channel_id, staff_role_id = config
@@ -728,7 +780,7 @@ class Booster(commands.Cog):
 
         embed = discord.Embed(
             title="BOOSTER TRACKER CONFIGURATION",
-            color=discord.Color.blurple()
+            color=WHITE
         )
 
         embed.add_field(
@@ -769,15 +821,19 @@ class Booster(commands.Cog):
 
         if not channel_id:
             return await ctx.send(
-                "Set a notification channel first using "
-                "`!boostlog set #channel`."
+                embed=response_embed(
+                    "Set a notification channel first using "
+                    "`!boostlog set #channel`."
+                )
             )
 
         channel = ctx.guild.get_channel(channel_id)
 
         if not isinstance(channel, discord.TextChannel):
             return await ctx.send(
-                "The configured notification channel no longer exists."
+                embed=response_embed(
+                    "The configured notification channel no longer exists."
+                )
             )
 
         embed = discord.Embed(
@@ -786,7 +842,7 @@ class Booster(commands.Cog):
                 "Hikari's booster verification notification system "
                 "is working!"
             ),
-            color=discord.Color.blurple(),
+            color=WHITE,
             timestamp=discord.utils.utcnow()
         )
 
@@ -794,11 +850,17 @@ class Booster(commands.Cog):
 
         try:
             await channel.send(embed=embed)
-            await ctx.send("Test notification sent successfully.")
+            await ctx.send(
+                embed=response_embed(
+                    "Test notification sent successfully."
+                )
+            )
 
         except discord.Forbidden:
             await ctx.send(
-                "Hikari cannot send messages in the configured channel."
+                embed=response_embed(
+                    "Hikari cannot send messages in the configured channel."
+                )
             )
 
     # ==================================================
@@ -835,7 +897,7 @@ class Booster(commands.Cog):
 
         embed = discord.Embed(
             title="BOOSTER VERIFICATION HISTORY",
-            color=discord.Color.blurple()
+            color=WHITE
         )
 
         if not records:
@@ -873,18 +935,24 @@ class Booster(commands.Cog):
 
         if isinstance(error, commands.MissingPermissions):
             return await ctx.send(
-                "You need the **Manage Server** permission "
-                "to use this command."
+                embed=response_embed(
+                    "You need the **Manage Server** permission "
+                    "to use this command."
+                )
             )
 
         if isinstance(error, commands.MissingRequiredArgument):
             return await ctx.send(
-                f"Missing argument: `{error.param.name}`."
+                embed=response_embed(
+                    f"Missing argument: `{error.param.name}`."
+                )
             )
 
         if isinstance(error, commands.BadArgument):
             return await ctx.send(
-                "Invalid argument. Please check the command format."
+                embed=response_embed(
+                    "Invalid argument. Please check the command format."
+                )
             )
 
         raise error
@@ -896,4 +964,3 @@ class Booster(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Booster(bot))
-
