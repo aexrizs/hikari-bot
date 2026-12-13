@@ -1,6 +1,6 @@
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import discord
 from discord.ext import commands
@@ -60,14 +60,21 @@ DB.commit()
 # ==================================================
 
 WHITE = discord.Color.from_rgb(255, 255, 255)
+PHT = timezone(timedelta(hours=8))
 
 
 def ticket_embed(title, description=None):
-    return discord.Embed(
+    embed = discord.Embed(
         title=title,
         description=description,
         color=WHITE
     )
+
+    embed.set_footer(
+        text=f"Hikari Tickets • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
+    )
+
+    return embed
 
 
 def short_text(value, limit=4000):
@@ -92,7 +99,13 @@ async def get_attachments(message):
 
 class TicketControls(discord.ui.View):
 
-    def __init__(self, cog, ticket_id, closed=False):
+    def __init__(
+        self,
+        cog,
+        ticket_id,
+        claimed=False,
+        closed=False
+    ):
         super().__init__(timeout=None)
 
         self.cog = cog
@@ -102,7 +115,7 @@ class TicketControls(discord.ui.View):
             label="Claim",
             style=discord.ButtonStyle.success,
             custom_id=f"hikari_ticket_claim:{ticket_id}",
-            disabled=closed
+            disabled=claimed or closed
         )
 
         close_button = discord.ui.Button(
@@ -147,7 +160,7 @@ class Tickets(commands.Cog):
     async def cog_load(self):
 
         rows = DB.execute("""
-            SELECT ticket_id, message_id
+            SELECT ticket_id, message_id, status
             FROM tickets
             WHERE status IN ('open', 'claimed')
         """).fetchall()
@@ -155,7 +168,11 @@ class Tickets(commands.Cog):
         for row in rows:
             if row["message_id"]:
                 self.bot.add_view(
-                    TicketControls(self, row["ticket_id"]),
+                    TicketControls(
+                        self,
+                        row["ticket_id"],
+                        claimed=row["status"] == "claimed"
+                    ),
                     message_id=row["message_id"]
                 )
 
@@ -167,10 +184,6 @@ class Tickets(commands.Cog):
 
         if not interaction.guild:
             return False
-
-        # IMPORTANT:
-        # Buttons are attached to the inbox message,
-        # NOT the ticket thread.
 
         if not interaction.message:
             return False
@@ -187,7 +200,6 @@ class Tickets(commands.Cog):
         if ticket["guild_id"] != interaction.guild.id:
             return False
 
-        # Get the actual server member
         member = interaction.user
 
         if not isinstance(member, discord.Member):
@@ -198,15 +210,12 @@ class Tickets(commands.Cog):
             except discord.HTTPException:
                 return False
 
-        # Administrator permission
         if member.guild_permissions.administrator:
             return True
 
-        # Manage Messages permission
         if member.guild_permissions.manage_messages:
             return True
 
-        # Check configured staff role
         config = DB.execute("""
             SELECT ping_role_id
             FROM ticket_config
@@ -436,6 +445,13 @@ class Tickets(commands.Cog):
 
         now = datetime.now(timezone.utc).isoformat()
 
+        initial_message = message.content or "No text provided."
+
+        if message.attachments:
+            initial_message += "\n\n**Attachments:**\n" + "\n".join(
+                attachment.url for attachment in message.attachments
+            )
+
         cursor = DB.execute("""
             INSERT INTO tickets (
                 guild_id,
@@ -455,7 +471,7 @@ class Tickets(commands.Cog):
             message.author.id,
             username,
             display_name,
-            message.content,
+            initial_message,
             channel.id,
             now
         ))
@@ -465,7 +481,7 @@ class Tickets(commands.Cog):
 
         embed = ticket_embed(
             f"New Support Ticket #{ticket_id}",
-            short_text(message.content)
+            short_text(initial_message)
         )
 
         embed.add_field(
@@ -493,7 +509,7 @@ class Tickets(commands.Cog):
         )
 
         embed.set_footer(
-            text=f"Ticket ID: {ticket_id}"
+            text=f"Ticket #{ticket_id} • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
         )
 
         files = await get_attachments(message)
@@ -523,6 +539,31 @@ class Tickets(commands.Cog):
             thread = await starter.create_thread(
                 name=f"open-{username}"[:100],
                 auto_archive_duration=1440
+            )
+
+            # Original member message inside the staff thread
+            initial_embed = ticket_embed(
+                "Initial Member Message",
+                short_text(initial_message)
+            )
+
+            initial_embed.add_field(
+                name="Member",
+                value=f"{message.author} (`{message.author.id}`)",
+                inline=False
+            )
+
+            initial_embed.add_field(
+                name="Display Name",
+                value=display_name,
+                inline=False
+            )
+
+            initial_files = await get_attachments(message)
+
+            await thread.send(
+                embed=initial_embed,
+                files=initial_files
             )
 
             DB.execute("""
@@ -614,9 +655,16 @@ class Tickets(commands.Cog):
 
                 files = await get_attachments(message)
 
+                content = message.content or "No text provided."
+
+                if message.attachments:
+                    content += "\n\n**Attachments:**\n" + "\n".join(
+                        attachment.url for attachment in message.attachments
+                    )
+
                 embed = ticket_embed(
                     "Member Message",
-                    short_text(message.content)
+                    short_text(content)
                 )
 
                 embed.add_field(
@@ -733,13 +781,20 @@ class Tickets(commands.Cog):
 
             files = await get_attachments(message)
 
+            content = message.content or "No text provided."
+
+            if message.attachments:
+                content += "\n\n**Attachments:**\n" + "\n".join(
+                    attachment.url for attachment in message.attachments
+                )
+
             embed = ticket_embed(
                 f"Reply from {message.author.display_name}",
-                short_text(message.content)
+                short_text(content)
             )
 
             embed.set_footer(
-                text=f"Ticket #{ticket['ticket_id']}"
+                text=f"Ticket #{ticket['ticket_id']} • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
             )
 
             try:
@@ -858,14 +913,27 @@ class Tickets(commands.Cog):
             return
 
         embed = ticket_embed(
-            f"Ticket #{ticket_id}",
-            f"**Claimed by:** {staff_name}\n\n"
-            "Staff replies can now be forwarded to the member."
+            f"Support Ticket #{ticket_id}",
+            f"""
+**Member's Original Message:**
+{short_text(ticket['initial_message'])}
+
+**Member:** <@{ticket['user_id']}>
+**Username:** {ticket['username']}
+**User ID:** `{ticket['user_id']}`
+
+**Status:** Claimed
+**Claimed By:** {staff_name}
+"""
         )
 
         await interaction.response.edit_message(
             embed=embed,
-            view=TicketControls(self, ticket_id)
+            view=TicketControls(
+                self,
+                ticket_id,
+                claimed=True
+            )
         )
 
         try:
