@@ -147,4 +147,4 @@ class AFK(commands.Cog):
 async def setup(bot):
     await bot.add_cog(AFK(bot))
 
-                data = self.afk_users[key]
+        data = self.afk_users[key]
