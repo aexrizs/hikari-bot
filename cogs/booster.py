@@ -284,28 +284,30 @@ class Booster(commands.Cog):
 
         view = VerificationView(self, request_id)
 
-        try:
-            message = await channel.send(embed=embed, view=view)
+      try:
+            # Ping the configured staff role.
+            staff_role_id = self.get_staff_role(member.guild.id)
+
+            staff_ping = (
+                f"<@&{staff_role_id}>"
+                if staff_role_id
+                else None
+            )
+
+            message = await channel.send(
+                content=staff_ping,
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions(
+                    roles=True
+                )
+            )
 
             DB.execute("""
                 UPDATE verification_requests
                 SET message_id = ?
                 WHERE id = ?
             """, (message.id, request_id))
-
-            DB.commit()
-
-            self.bot.add_view(
-                view,
-                message_id=message.id
-            )
-
-        except (discord.Forbidden, discord.HTTPException) as error:
-
-            DB.execute("""
-                DELETE FROM verification_requests
-                WHERE id = ?
-            """, (request_id,))
 
             DB.commit()
 
