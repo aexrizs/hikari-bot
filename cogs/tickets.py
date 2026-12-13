@@ -71,7 +71,7 @@ def ticket_embed(title, description=None):
     )
 
     embed.set_footer(
-        text=f"Hikari Tickets • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
+        text=f"Yunoria Tickets • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
     )
 
     return embed
@@ -114,14 +114,14 @@ class TicketControls(discord.ui.View):
         claim_button = discord.ui.Button(
             label="Claim",
             style=discord.ButtonStyle.success,
-            custom_id=f"hikari_ticket_claim:{ticket_id}",
+            custom_id=f"yunoria_ticket_claim:{ticket_id}",
             disabled=claimed or closed
         )
 
         close_button = discord.ui.Button(
             label="Close",
             style=discord.ButtonStyle.danger,
-            custom_id=f"hikari_ticket_close:{ticket_id}",
+            custom_id=f"yunoria_ticket_close:{ticket_id}",
             disabled=closed
         )
 
@@ -541,7 +541,6 @@ class Tickets(commands.Cog):
                 auto_archive_duration=1440
             )
 
-            # Original member message inside the staff thread
             initial_embed = ticket_embed(
                 "Initial Member Message",
                 short_text(initial_message)
@@ -616,9 +615,7 @@ class Tickets(commands.Cog):
         if message.author.bot:
             return
 
-        # ==============================================
         # MEMBER DM
-        # ==============================================
 
         if isinstance(message.channel, discord.DMChannel):
 
@@ -695,7 +692,6 @@ class Tickets(commands.Cog):
 
                 return
 
-            # Find configured server
             configs = DB.execute("""
                 SELECT *
                 FROM ticket_config
@@ -730,9 +726,7 @@ class Tickets(commands.Cog):
 
             return
 
-        # ==============================================
         # STAFF THREAD REPLY
-        # ==============================================
 
         if isinstance(message.channel, discord.Thread):
 
@@ -794,7 +788,7 @@ class Tickets(commands.Cog):
             )
 
             embed.set_footer(
-                text=f"Ticket #{ticket['ticket_id']} • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
+                text=f"Yunoria Tickets • Ticket #{ticket['ticket_id']} • {datetime.now(PHT).strftime('%B %d, %Y | %I:%M:%S %p')} PHT"
             )
 
             try:
@@ -825,7 +819,7 @@ class Tickets(commands.Cog):
                 )
 
     # ==================================================
-    # STAFF ROLE CHECK FOR THREAD REPLIES
+    # STAFF ROLE CHECK
     # ==================================================
 
     def is_staff(self, member, guild_id):
@@ -1038,7 +1032,6 @@ class Tickets(commands.Cog):
             )
         )
 
-        # Notify member
         try:
             user = await self.bot.fetch_user(
                 ticket["user_id"]
@@ -1054,7 +1047,6 @@ class Tickets(commands.Cog):
         except discord.HTTPException:
             pass
 
-        # Send closing summary to thread
         try:
             thread = await interaction.guild.fetch_channel(
                 ticket["thread_id"]
