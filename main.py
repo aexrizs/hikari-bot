@@ -11,7 +11,6 @@ from discord.ext import commands
 # DATABASES
 # ==================================================
 
-# Keep existing settings database
 db = sqlite3.connect("hikari_settings.sqlite3")
 db.row_factory = sqlite3.Row
 
@@ -24,7 +23,6 @@ CREATE TABLE IF NOT EXISTS prefixes (
 db.commit()
 
 
-# Separate database for message statistics
 stats_db = sqlite3.connect("hikari_messages.sqlite3")
 stats_db.row_factory = sqlite3.Row
 
@@ -40,6 +38,41 @@ stats_db.commit()
 
 
 # ==================================================
+# WHITE EMBED SYSTEM
+# ==================================================
+
+WHITE = discord.Color.from_rgb(255, 255, 255)
+
+DEFAULT_COLOR = WHITE
+
+
+def make_embed(title=None, description=None):
+    return discord.Embed(
+        title=title,
+        description=description,
+        color=WHITE
+    )
+
+
+async def send_white(ctx, title, description, ephemeral=False):
+    embed = make_embed(title, description)
+
+    if isinstance(ctx, discord.Interaction):
+        if ctx.response.is_done():
+            await ctx.followup.send(
+                embed=embed,
+                ephemeral=ephemeral
+            )
+        else:
+            await ctx.response.send_message(
+                embed=embed,
+                ephemeral=ephemeral
+            )
+    else:
+        await ctx.send(embed=embed)
+
+
+# ==================================================
 # TIMEZONE
 # ==================================================
 
@@ -47,14 +80,17 @@ PHT = timezone(timedelta(hours=8))
 
 
 def current_periods():
+
     now = datetime.now(PHT)
 
     today = now.replace(
-        hour=0, minute=0, second=0, microsecond=0
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0
     )
 
     week = today - timedelta(days=today.weekday())
-
     month = today.replace(day=1)
 
     return {
@@ -124,13 +160,6 @@ class YunoriaBot(commands.Bot):
 
 
 bot = YunoriaBot()
-
-
-# ==================================================
-# EMBED DEFAULTS
-# ==================================================
-
-DEFAULT_COLOR = discord.Color.dark_grey()
 
 
 # ==================================================
@@ -218,10 +247,9 @@ async def ping(ctx):
 
     latency = round(bot.latency * 1000)
 
-    embed = discord.Embed(
+    embed = make_embed(
         title="Yunoria • Connection",
-        description=f"**Pong!**\nResponse time: `{latency}ms`",
-        color=DEFAULT_COLOR
+        description=f"**Pong!**\nResponse time: `{latency}ms`"
     )
 
     await ctx.send(embed=embed)
@@ -238,7 +266,6 @@ async def messages(ctx, member: discord.Member = None):
         return
 
     member = member or ctx.author
-
     periods = current_periods()
 
     today = get_message_count(
@@ -257,10 +284,9 @@ async def messages(ctx, member: discord.Member = None):
         ctx.guild.id, member.id
     )
 
-    embed = discord.Embed(
+    embed = make_embed(
         title="Message Statistics",
-        description=f"Statistics for {member.mention}",
-        color=DEFAULT_COLOR
+        description=f"Statistics for {member.mention}"
     )
 
     embed.add_field(
@@ -287,13 +313,8 @@ async def messages(ctx, member: discord.Member = None):
         inline=False
     )
 
-    embed.set_thumbnail(
-        url=member.display_avatar.url
-    )
-
-    embed.set_footer(
-        text="Yunoria • Message Statistics"
-    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text="Yunoria • Message Statistics")
 
     await ctx.send(embed=embed)
 
@@ -309,7 +330,6 @@ async def leaderboard(ctx, period="all"):
         return
 
     periods = current_periods()
-
     period = period.lower()
 
     period_names = {
@@ -320,7 +340,10 @@ async def leaderboard(ctx, period="all"):
     }
 
     if period not in period_names:
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "Invalid Period",
             "Use: `!leaderboard today/week/month/all`"
         )
         return
@@ -349,19 +372,18 @@ async def leaderboard(ctx, period="all"):
         query, params
     ).fetchall()
 
-    embed = discord.Embed(
+    embed = make_embed(
         title="Message Leaderboard",
-        description=f"**Ranking:** {period_names[period]}",
-        color=DEFAULT_COLOR
+        description=f"**Ranking:** {period_names[period]}"
     )
 
     if not rows:
+
         embed.description += "\n\nNo messages recorded yet."
 
     else:
 
         lines = []
-
         medals = ["🥇", "🥈", "🥉"]
 
         for index, row in enumerate(rows):
@@ -386,9 +408,7 @@ async def leaderboard(ctx, period="all"):
 
         embed.description += "\n\n" + "\n".join(lines)
 
-    embed.set_footer(
-        text="Yunoria • Message Leaderboard"
-    )
+    embed.set_footer(text="Yunoria • Message Leaderboard")
 
     await ctx.send(embed=embed)
 
@@ -443,9 +463,10 @@ class EmbedEditModal(discord.ui.Modal):
 
                 color = value.replace("#", "")
 
-                embed.color = discord.Color(
-                    int(color, 16)
-                )
+                if len(color) != 6:
+                    raise ValueError("Use a six-digit HEX color.")
+
+                embed.color = discord.Color(int(color, 16))
 
             elif self.setting == "title":
                 embed.title = value or None
@@ -474,19 +495,12 @@ class EmbedEditModal(discord.ui.Modal):
                 )
 
             elif self.setting == "image":
-
-                embed.set_image(
-                    url=value or None
-                )
+                embed.set_image(url=value or None)
 
             elif self.setting == "thumbnail":
-
-                embed.set_thumbnail(
-                    url=value or None
-                )
+                embed.set_thumbnail(url=value or None)
 
             elif self.setting == "url":
-
                 embed.url = value or None
 
             elif self.setting == "field":
@@ -511,14 +525,20 @@ class EmbedEditModal(discord.ui.Modal):
                 )
 
             await interaction.response.send_message(
-                f"Updated **{self.setting}**.",
+                embed=make_embed(
+                    "Embed Builder",
+                    f"Updated **{self.setting}** successfully."
+                ),
                 ephemeral=True
             )
 
         except (ValueError, discord.HTTPException) as error:
 
             await interaction.response.send_message(
-                f"Couldn't update that setting: {error}",
+                embed=make_embed(
+                    "Update Failed",
+                    f"Couldn't update that setting:\n`{error}`"
+                ),
                 ephemeral=True
             )
 
@@ -540,9 +560,7 @@ class EmbedBuilderView(discord.ui.View):
         if target_message and target_message.embeds:
             self.embed = target_message.embeds[0].copy()
         else:
-            self.embed = discord.Embed(
-                color=DEFAULT_COLOR
-            )
+            self.embed = discord.Embed(color=DEFAULT_COLOR)
 
         options = [
             discord.SelectOption(
@@ -633,7 +651,10 @@ class EmbedBuilderView(discord.ui.View):
                 )
 
             await interaction.response.send_message(
-                f"Timestamp {status}.",
+                embed=make_embed(
+                    "Embed Builder",
+                    f"Timestamp {status}."
+                ),
                 ephemeral=True
             )
 
@@ -665,14 +686,17 @@ class EmbedBuilderView(discord.ui.View):
                     await self.message.edit(view=None)
 
                 await interaction.response.send_message(
-                    response,
+                    embed=make_embed("Embed Builder", response),
                     ephemeral=True
                 )
 
             except discord.HTTPException as error:
 
                 await interaction.response.send_message(
-                    f"Couldn't save the embed: {error}",
+                    embed=make_embed(
+                        "Save Failed",
+                        f"Couldn't save the embed:\n`{error}`"
+                    ),
                     ephemeral=True
                 )
 
@@ -690,13 +714,12 @@ class EmbedBuilderView(discord.ui.View):
 @bot.group(name="embed", invoke_without_command=True)
 async def embed_command(ctx):
 
-    embed = discord.Embed(
+    embed = make_embed(
         title="Yunoria • Embed Builder",
         description=(
             "`!embed create` — Create an embed\n"
             "`!embed edit MESSAGE_ID` — Edit a Yunoria embed"
-        ),
-        color=DEFAULT_COLOR
+        )
     )
 
     await ctx.send(embed=embed)
@@ -722,21 +745,37 @@ async def embed_edit(ctx, message_id: int):
         message = await ctx.channel.fetch_message(message_id)
 
     except discord.NotFound:
-        await ctx.send("I couldn't find that message.")
+
+        await send_white(
+            ctx,
+            "Message Not Found",
+            "I couldn't find that message."
+        )
         return
 
     except discord.HTTPException:
-        await ctx.send("I couldn't access that message.")
+
+        await send_white(
+            ctx,
+            "Access Error",
+            "I couldn't access that message."
+        )
         return
 
     if message.author.id != bot.user.id:
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "Cannot Edit Message",
             "I can only edit embeds sent by Yunoria."
         )
         return
 
     if not message.embeds:
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "No Embed Found",
             "That message doesn't contain an embed."
         )
         return
@@ -841,17 +880,14 @@ async def help_command(ctx):
         if command.signature:
             command_text += f" `{command.signature}`"
 
-        categories.setdefault(category, []).append(
-            command_text
-        )
+        categories.setdefault(category, []).append(command_text)
 
-    embed = discord.Embed(
+    embed = make_embed(
         title="Yunoria • Command Center",
         description=(
             "Welcome to Yunoria.\n"
             "Your multipurpose server assistant."
-        ),
-        color=DEFAULT_COLOR
+        )
     )
 
     if not categories:
@@ -883,26 +919,38 @@ async def on_command_error(ctx, error):
         return
 
     if isinstance(error, commands.MissingPermissions):
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "Missing Permissions",
             "You don't have permission to use this command."
         )
         return
 
     if isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "Missing Argument",
             f"Missing argument: `{error.param.name}`."
         )
         return
 
     if isinstance(error, commands.BadArgument):
-        await ctx.send(
+
+        await send_white(
+            ctx,
+            "Invalid Argument",
             "One or more arguments are invalid."
         )
         return
 
     if isinstance(error, commands.CommandOnCooldown):
-        await ctx.send(
-            f"Please wait {error.retry_after:.1f} seconds."
+
+        await send_white(
+            ctx,
+            "Command Cooldown",
+            f"Please wait `{error.retry_after:.1f}` seconds."
         )
         return
 
