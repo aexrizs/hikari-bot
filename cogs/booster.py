@@ -284,7 +284,7 @@ class Booster(commands.Cog):
 
         view = VerificationView(self, request_id)
 
-      try:
+         try:
             # Ping the configured staff role.
             staff_role_id = self.get_staff_role(member.guild.id)
 
