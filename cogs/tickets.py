@@ -172,6 +172,10 @@ def make_issue_summary(ticket):
     return original or "No issue description was provided."
 
 
+# ==================================================
+# STAFF CLOSURE EMBED
+# ==================================================
+
 def closure_embed(ticket):
 
     ticket_id = ticket["ticket_id"]
@@ -202,7 +206,6 @@ def closure_embed(ticket):
         inline=True
     )
 
-    # Username is plain text, not a mention.
     embed.add_field(
         name="Username",
         value=username,
@@ -246,6 +249,40 @@ def closure_embed(ticket):
         name="Staff Replies",
         value=str(ticket["staff_messages"]),
         inline=True
+    )
+
+    return embed
+
+
+# ==================================================
+# MEMBER CLOSURE EMBED
+# ==================================================
+
+def member_closure_embed(ticket):
+
+    embed = ticket_embed(
+        f"Ticket #{ticket['ticket_id']} Closed"
+    )
+
+    embed.add_field(
+        name="Closed By",
+        value=ticket["closed_by_name"] or "Unknown",
+        inline=False
+    )
+
+    embed.add_field(
+        name="Issue",
+        value=short_text(
+            ticket["issue_summary"] or make_issue_summary(ticket),
+            1000
+        ),
+        inline=False
+    )
+
+    embed.add_field(
+        name="Closure Reason",
+        value=ticket["closure_reason"] or "Closed",
+        inline=False
     )
 
     return embed
@@ -424,7 +461,6 @@ class Tickets(commands.Cog):
             ticket_id
         ))
 
-        # Check the UPDATE result immediately.
         if cursor.rowcount != 1:
             DB.rollback()
             return None
@@ -468,7 +504,8 @@ class Tickets(commands.Cog):
         interaction=None
     ):
 
-        embed = closure_embed(ticket)
+        # Detailed embed for staff.
+        staff_embed = closure_embed(ticket)
 
         member_mention = f"<@{ticket['user_id']}>"
 
@@ -494,7 +531,7 @@ class Tickets(commands.Cog):
         if interaction:
 
             await interaction.response.edit_message(
-                embed=embed,
+                embed=staff_embed,
                 view=TicketControls(
                     self,
                     ticket["ticket_id"],
@@ -520,7 +557,7 @@ class Tickets(commands.Cog):
                 )
 
                 await starter.edit(
-                    embed=embed,
+                    embed=staff_embed,
                     view=TicketControls(
                         self,
                         ticket["ticket_id"],
@@ -531,7 +568,7 @@ class Tickets(commands.Cog):
             except discord.HTTPException:
                 pass
 
-        # Notify the member through DM.
+        # Send simplified closure embed to the member.
 
         try:
 
@@ -540,13 +577,13 @@ class Tickets(commands.Cog):
             )
 
             await user.send(
-                embed=embed
+                embed=member_closure_embed(ticket)
             )
 
         except discord.HTTPException:
             pass
 
-        # Notify the ticket thread.
+        # Send detailed closure embed to the ticket thread.
 
         try:
 
@@ -562,7 +599,7 @@ class Tickets(commands.Cog):
 
                 await thread.send(
                     content=notification,
-                    embed=embed,
+                    embed=staff_embed,
                     allowed_mentions=allowed_mentions
                 )
 
@@ -1238,7 +1275,6 @@ class Tickets(commands.Cog):
             short_text(initial_message)
         )
 
-        # Member ID and Display Name only.
         embed.add_field(
             name="Member ID",
             value=str(message.author.id),
@@ -1305,7 +1341,6 @@ class Tickets(commands.Cog):
                 short_text(initial_message)
             )
 
-            # Member ID and Display Name only.
             initial_embed.add_field(
                 name="Member ID",
                 value=str(message.author.id),
@@ -1361,7 +1396,6 @@ class Tickets(commands.Cog):
 
             DB.commit()
 
-            # Remove the inbox message if thread creation failed.
             if starter:
 
                 try:
@@ -1446,7 +1480,6 @@ class Tickets(commands.Cog):
                     short_text(content)
                 )
 
-                # Member ID and Display Name only.
                 embed.add_field(
                     name="Member ID",
                     value=str(message.author.id),
@@ -1711,7 +1744,6 @@ class Tickets(commands.Cog):
             short_text(ticket["initial_message"])
         )
 
-        # Member ID and Display Name only.
         embed.add_field(
             name="Member ID",
             value=str(ticket["user_id"]),
@@ -1807,10 +1839,11 @@ class Tickets(commands.Cog):
             )
             return
 
+        # Use the actual Discord username, not the server display name.
         updated = await self.close_record(
             ticket_id,
             "Closed by staff",
-            interaction.user.display_name,
+            interaction.user.name,
             interaction.user.id
         )
 
