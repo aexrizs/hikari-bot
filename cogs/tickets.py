@@ -46,7 +46,6 @@ CREATE TABLE IF NOT EXISTS tickets (
 )
 """)
 
-# Database migrations for existing installations.
 
 def add_column(table, column, definition):
     columns = [
@@ -61,12 +60,12 @@ def add_column(table, column, definition):
 
 
 add_column("ticket_config", "ban_role_id", "INTEGER")
-
 add_column("tickets", "last_member_message_at", "TEXT")
 add_column("tickets", "closure_reason", "TEXT")
 add_column("tickets", "issue_summary", "TEXT")
+add_column("tickets", "closed_by", "INTEGER")
+add_column("tickets", "closed_by_name", "TEXT")
 
-# Existing open tickets receive a starting inactivity timestamp.
 DB.execute("""
 UPDATE tickets
 SET last_member_message_at = created_at
@@ -82,14 +81,13 @@ DB.commit()
 # ==================================================
 
 WHITE = discord.Color.from_rgb(255, 255, 255)
-
 PHT = timezone(timedelta(hours=8))
 
 TICKET_INACTIVITY_HOURS = 24
 
 
 # ==================================================
-# EMBEDS
+# HELPERS
 # ==================================================
 
 def ticket_embed(title, description=None):
@@ -137,7 +135,10 @@ def ticket_duration(ticket):
         or datetime.now(timezone.utc)
     )
 
-    seconds = max(0, int((closed - created).total_seconds()))
+    seconds = max(
+        0,
+        int((closed - created).total_seconds())
+    )
 
     hours, remainder = divmod(seconds, 3600)
     minutes, seconds = divmod(remainder, 60)
@@ -158,9 +159,6 @@ def ticket_duration(ticket):
 
 def make_issue_summary(ticket):
 
-    # Uses the member's initial issue description.
-    # This does not claim to be an AI-generated conversation summary.
-
     original = (ticket["initial_message"] or "").strip()
 
     if not original:
@@ -174,30 +172,47 @@ def make_issue_summary(ticket):
     return original or "No issue description was provided."
 
 
-def closure_embed(ticket, reason, closer):
+def closure_embed(ticket):
 
-    summary = make_issue_summary(ticket)
+    ticket_id = ticket["ticket_id"]
+
+    member_id = ticket["user_id"]
+    username = ticket["username"] or "Unknown"
+
+    closed_by_id = ticket["closed_by"]
+    closed_by_name = ticket["closed_by_name"] or "Unknown"
+
+    reason = ticket["closure_reason"] or "Closed"
+
+    member_mention = f"<@{member_id}>"
+
+    staff_mention = (
+        f"<@{closed_by_id}>"
+        if closed_by_id
+        else closed_by_name
+    )
 
     embed = ticket_embed(
-        f"Ticket #{ticket['ticket_id']} Closed"
+        f"Ticket #{ticket_id} Closed"
     )
 
     embed.add_field(
         name="Member",
-        value=f"<@{ticket['user_id']}>",
+        value=member_mention,
         inline=True
     )
 
+    # Username is plain text, not a mention.
     embed.add_field(
-        name="Claimed By",
-        value=ticket["claimed_by_name"] or "Unclaimed",
+        name="Username",
+        value=username,
         inline=True
     )
 
     embed.add_field(
         name="Closed By",
-        value=closer,
-        inline=True
+        value=staff_mention,
+        inline=False
     )
 
     embed.add_field(
@@ -208,7 +223,10 @@ def closure_embed(ticket, reason, closer):
 
     embed.add_field(
         name="Issue Summary",
-        value=short_text(summary, 1000),
+        value=short_text(
+            ticket["issue_summary"] or make_issue_summary(ticket),
+            1000
+        ),
         inline=False
     )
 
@@ -309,11 +327,10 @@ class TicketControls(discord.ui.View):
 class Tickets(commands.Cog):
 
     def __init__(self, bot):
-
         self.bot = bot
 
     # ==================================================
-    # LOAD
+    # RESTORE BUTTONS
     # ==================================================
 
     async def cog_load(self):
@@ -340,7 +357,6 @@ class Tickets(commands.Cog):
         self.inactivity_checker.start()
 
     def cog_unload(self):
-
         self.inactivity_checker.cancel()
 
     # ==================================================
@@ -367,9 +383,7 @@ class Tickets(commands.Cog):
             if not last_message:
                 continue
 
-            elapsed = now - last_message
-
-            if elapsed >= timedelta(
+            if now - last_message >= timedelta(
                 hours=TICKET_INACTIVITY_HOURS
             ):
 
@@ -377,19 +391,43 @@ class Tickets(commands.Cog):
 
     @inactivity_checker.before_loop
     async def before_inactivity_checker(self):
-
         await self.bot.wait_until_ready()
 
     # ==================================================
-    # CLOSE TICKET RECORD
+    # CLOSE DATABASE RECORD
     # ==================================================
 
     async def close_record(
         self,
         ticket_id,
         reason,
-        closer
+        closer_name,
+        closer_id=None
     ):
+
+        cursor = DB.execute("""
+            UPDATE tickets
+            SET status = 'closed',
+                closed_at = ?,
+                closure_reason = ?,
+                issue_summary = ?,
+                closed_by = ?,
+                closed_by_name = ?
+            WHERE ticket_id = ?
+            AND status IN ('open', 'claimed')
+        """, (
+            datetime.now(timezone.utc).isoformat(),
+            reason,
+            "",
+            closer_id,
+            closer_name,
+            ticket_id
+        ))
+
+        # Check the UPDATE result immediately.
+        if cursor.rowcount != 1:
+            DB.rollback()
+            return None
 
         ticket = DB.execute("""
             SELECT *
@@ -397,44 +435,28 @@ class Tickets(commands.Cog):
             WHERE ticket_id = ?
         """, (ticket_id,)).fetchone()
 
-        if not ticket or ticket["status"] == "closed":
+        if not ticket:
+            DB.rollback()
             return None
-
-        closed_at = datetime.now(timezone.utc).isoformat()
 
         summary = make_issue_summary(ticket)
 
         DB.execute("""
             UPDATE tickets
-            SET status = 'closed',
-                closed_at = ?,
-                closure_reason = ?,
-                issue_summary = ?
+            SET issue_summary = ?
             WHERE ticket_id = ?
-            AND status IN ('open', 'claimed')
         """, (
-            closed_at,
-            reason,
             summary,
             ticket_id
         ))
 
-        changed = DB.execute(
-            "SELECT changes()"
-        ).fetchone()[0]
-
         DB.commit()
 
-        if not changed:
-            return None
-
-        updated = DB.execute("""
+        return DB.execute("""
             SELECT *
             FROM tickets
             WHERE ticket_id = ?
         """, (ticket_id,)).fetchone()
-
-        return updated
 
     # ==================================================
     # FINISH CLOSURE
@@ -443,15 +465,31 @@ class Tickets(commands.Cog):
     async def finish_closure(
         self,
         ticket,
-        closer,
         interaction=None
     ):
 
-        embed = closure_embed(
-            ticket,
-            ticket["closure_reason"] or "Closed",
-            closer
+        embed = closure_embed(ticket)
+
+        member_mention = f"<@{ticket['user_id']}>"
+
+        staff_mention = (
+            f"<@{ticket['closed_by']}>"
+            if ticket["closed_by"]
+            else None
         )
+
+        notification = member_mention
+
+        if staff_mention:
+            notification += f" {staff_mention}"
+
+        allowed_mentions = discord.AllowedMentions(
+            users=True,
+            roles=False,
+            everyone=False
+        )
+
+        # Update the original staff inbox message.
 
         if interaction:
 
@@ -472,25 +510,28 @@ class Tickets(commands.Cog):
                     ticket["channel_id"]
                 )
 
-                if channel:
-
-                    starter = await channel.fetch_message(
-                        ticket["message_id"]
+                if channel is None:
+                    channel = await self.bot.fetch_channel(
+                        ticket["channel_id"]
                     )
 
-                    await starter.edit(
-                        embed=embed,
-                        view=TicketControls(
-                            self,
-                            ticket["ticket_id"],
-                            closed=True
-                        )
-                    )
+                starter = await channel.fetch_message(
+                    ticket["message_id"]
+                )
 
-            except (discord.HTTPException, TypeError):
+                await starter.edit(
+                    embed=embed,
+                    view=TicketControls(
+                        self,
+                        ticket["ticket_id"],
+                        closed=True
+                    )
+                )
+
+            except discord.HTTPException:
                 pass
 
-        # Notify the member.
+        # Notify the member through DM.
 
         try:
 
@@ -498,7 +539,9 @@ class Tickets(commands.Cog):
                 ticket["user_id"]
             )
 
-            await user.send(embed=embed)
+            await user.send(
+                embed=embed
+            )
 
         except discord.HTTPException:
             pass
@@ -517,7 +560,11 @@ class Tickets(commands.Cog):
                     ticket["thread_id"]
                 )
 
-                await thread.send(embed=embed)
+                await thread.send(
+                    content=notification,
+                    embed=embed,
+                    allowed_mentions=allowed_mentions
+                )
 
                 await thread.edit(
                     locked=True,
@@ -528,7 +575,7 @@ class Tickets(commands.Cog):
             pass
 
     # ==================================================
-    # AUTOMATIC INACTIVITY CLOSURE
+    # AUTOMATIC CLOSURE
     # ==================================================
 
     async def auto_close_ticket(self, ticket):
@@ -536,55 +583,17 @@ class Tickets(commands.Cog):
         updated = await self.close_record(
             ticket["ticket_id"],
             "inactive ticket",
-            "Yunoria Automatic System"
+            "Yunoria Automatic System",
+            None
         )
 
         if not updated:
             return
 
-        await self.finish_closure(
-            updated,
-            "Yunoria Automatic System"
-        )
+        await self.finish_closure(updated)
 
     # ==================================================
-    # STAFF PERMISSION CHECK
-    # ==================================================
-
-    async def can_manage_ticket(self, interaction):
-
-        if not interaction.guild or not interaction.message:
-            return False
-
-        ticket = DB.execute("""
-            SELECT guild_id, message_id
-            FROM tickets
-            WHERE message_id = ?
-        """, (interaction.message.id,)).fetchone()
-
-        if not ticket:
-            return False
-
-        if ticket["guild_id"] != interaction.guild.id:
-            return False
-
-        member = interaction.user
-
-        if not isinstance(member, discord.Member):
-
-            try:
-
-                member = await interaction.guild.fetch_member(
-                    interaction.user.id
-                )
-
-            except discord.HTTPException:
-                return False
-
-        return self.is_staff(member, interaction.guild.id)
-
-    # ==================================================
-    # STAFF ROLE CHECK
+    # STAFF PERMISSIONS
     # ==================================================
 
     def is_staff(self, member, guild_id):
@@ -607,6 +616,40 @@ class Tickets(commands.Cog):
         return any(
             role.id == config["ping_role_id"]
             for role in member.roles
+        )
+
+    async def can_manage_ticket(self, interaction):
+
+        if not interaction.guild or not interaction.message:
+            return False
+
+        ticket = DB.execute("""
+            SELECT guild_id
+            FROM tickets
+            WHERE message_id = ?
+        """, (interaction.message.id,)).fetchone()
+
+        if not ticket:
+            return False
+
+        if ticket["guild_id"] != interaction.guild.id:
+            return False
+
+        member = interaction.user
+
+        if not isinstance(member, discord.Member):
+
+            try:
+                member = await interaction.guild.fetch_member(
+                    interaction.user.id
+                )
+
+            except discord.HTTPException:
+                return False
+
+        return self.is_staff(
+            member,
+            interaction.guild.id
         )
 
     # ==================================================
@@ -642,8 +685,8 @@ class Tickets(commands.Cog):
         embed.add_field(
             name="Ticket Management",
             value=(
-                "`!ticket ban` - Ban the member in the current ticket.\n"
-                "`!ticket unban` - Remove the ticket ban."
+                "`!ticket ban` - Ban member in current ticket.\n"
+                "`!ticket unban` - Remove ticket ban."
             ),
             inline=False
         )
@@ -651,7 +694,7 @@ class Tickets(commands.Cog):
         await ctx.send(embed=embed)
 
     # ==================================================
-    # SET STAFF INBOX
+    # SET INBOX
     # ==================================================
 
     @ticket.command(name="set")
@@ -681,7 +724,7 @@ class Tickets(commands.Cog):
         )
 
     # ==================================================
-    # SET STAFF ROLE
+    # STAFF ROLE
     # ==================================================
 
     @ticket.command(name="pingrole")
@@ -695,7 +738,6 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if not config:
-
             await ctx.send(
                 "Set your staff inbox first using `!ticket set #channel`."
             )
@@ -719,10 +761,6 @@ class Tickets(commands.Cog):
             )
         )
 
-    # ==================================================
-    # REMOVE STAFF ROLE
-    # ==================================================
-
     @ticket.command(name="removepingrole")
     @commands.has_guild_permissions(manage_guild=True)
     async def ticket_removepingrole(self, ctx):
@@ -743,7 +781,7 @@ class Tickets(commands.Cog):
         )
 
     # ==================================================
-    # CONFIGURE TICKET BAN ROLE
+    # BAN ROLE CONFIGURATION
     # ==================================================
 
     @ticket.command(name="banrole")
@@ -761,9 +799,8 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if not config:
-
             await ctx.send(
-                "Set your ticket inbox first using `!ticket set #channel`."
+                "Set your inbox first using `!ticket set #channel`."
             )
             return
 
@@ -784,10 +821,11 @@ class Tickets(commands.Cog):
             await ctx.send(
                 embed=ticket_embed(
                     "Ticket Ban Role",
-                    current_role.mention if current_role else
-                    "No ticket ban role has been configured."
+                    current_role.mention if current_role
+                    else "No ticket ban role configured."
                 )
             )
+
             return
 
         if role >= ctx.guild.me.top_role:
@@ -816,7 +854,7 @@ class Tickets(commands.Cog):
         )
 
     # ==================================================
-    # BAN MEMBER IN CURRENT TICKET
+    # BAN MEMBER
     # ==================================================
 
     @ticket.command(name="ban")
@@ -824,14 +862,12 @@ class Tickets(commands.Cog):
     async def ticket_ban(self, ctx):
 
         if not isinstance(ctx.channel, discord.Thread):
-
             await ctx.send(
-                "This command must be used inside a ticket thread."
+                "Use this command inside a ticket thread."
             )
             return
 
         if not self.is_staff(ctx.author, ctx.guild.id):
-
             await ctx.send(
                 "You don't have permission to ban ticket members."
             )
@@ -845,9 +881,8 @@ class Tickets(commands.Cog):
         """, (ctx.channel.id,)).fetchone()
 
         if not ticket:
-
             await ctx.send(
-                "No active ticket was found in this thread."
+                "No active ticket was found."
             )
             return
 
@@ -858,9 +893,8 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if not config or not config["ban_role_id"]:
-
             await ctx.send(
-                "No ticket ban role is configured. Use `!ticket banrole @Role` first."
+                "Configure a ban role first using `!ticket banrole @Role`."
             )
             return
 
@@ -869,16 +903,14 @@ class Tickets(commands.Cog):
         )
 
         if not role:
-
             await ctx.send(
-                "The configured ticket ban role no longer exists."
+                "The configured ban role could not be found."
             )
             return
 
         if role >= ctx.guild.me.top_role:
-
             await ctx.send(
-                "My highest role must be above the ticket ban role."
+                "My highest role must be above the ban role."
             )
             return
 
@@ -889,7 +921,6 @@ class Tickets(commands.Cog):
             )
 
             if role in member.roles:
-
                 await ctx.send(
                     "This member is already ticket-banned."
                 )
@@ -903,26 +934,23 @@ class Tickets(commands.Cog):
             await ctx.send(
                 embed=ticket_embed(
                     "Member Ticket-Banned",
-                    f"{member.mention} has been given {role.mention}.\n\n"
-                    "They will no longer be able to create or use DM tickets "
-                    "in this server."
+                    f"{member.mention} has received {role.mention}.\n"
+                    "They can no longer use this server's ticket system."
                 )
             )
 
         except discord.NotFound:
-
             await ctx.send(
                 "The ticket member is no longer in this server."
             )
 
         except discord.Forbidden:
-
             await ctx.send(
                 "I don't have permission to assign that role."
             )
 
     # ==================================================
-    # UNBAN MEMBER IN CURRENT TICKET
+    # UNBAN MEMBER
     # ==================================================
 
     @ticket.command(name="unban")
@@ -930,14 +958,12 @@ class Tickets(commands.Cog):
     async def ticket_unban(self, ctx):
 
         if not isinstance(ctx.channel, discord.Thread):
-
             await ctx.send(
-                "This command must be used inside a ticket thread."
+                "Use this command inside a ticket thread."
             )
             return
 
         if not self.is_staff(ctx.author, ctx.guild.id):
-
             await ctx.send(
                 "You don't have permission to remove ticket bans."
             )
@@ -952,9 +978,8 @@ class Tickets(commands.Cog):
         """, (ctx.channel.id,)).fetchone()
 
         if not ticket:
-
             await ctx.send(
-                "No ticket was found in this thread."
+                "No ticket was found."
             )
             return
 
@@ -965,7 +990,6 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if not config or not config["ban_role_id"]:
-
             await ctx.send(
                 "No ticket ban role is configured."
             )
@@ -976,9 +1000,8 @@ class Tickets(commands.Cog):
         )
 
         if not role:
-
             await ctx.send(
-                "The configured ticket ban role could not be found."
+                "The configured ban role could not be found."
             )
             return
 
@@ -989,7 +1012,6 @@ class Tickets(commands.Cog):
             )
 
             if role not in member.roles:
-
                 await ctx.send(
                     "This member does not have the ticket ban role."
                 )
@@ -1008,13 +1030,11 @@ class Tickets(commands.Cog):
             )
 
         except discord.NotFound:
-
             await ctx.send(
                 "The ticket member is no longer in this server."
             )
 
         except discord.Forbidden:
-
             await ctx.send(
                 "I don't have permission to remove that role."
             )
@@ -1042,7 +1062,7 @@ class Tickets(commands.Cog):
         )
 
     # ==================================================
-    # TICKET STATUS
+    # STATUS
     # ==================================================
 
     @ticket.command(name="status")
@@ -1056,7 +1076,6 @@ class Tickets(commands.Cog):
         """, (ctx.guild.id,)).fetchone()
 
         if not config:
-
             await ctx.send("Tickets are currently disabled.")
             return
 
@@ -1076,7 +1095,9 @@ class Tickets(commands.Cog):
             else None
         )
 
-        embed = ticket_embed("Ticket Configuration")
+        embed = ticket_embed(
+            "Ticket Configuration"
+        )
 
         embed.add_field(
             name="Staff Inbox",
@@ -1105,6 +1126,46 @@ class Tickets(commands.Cog):
         await ctx.send(embed=embed)
 
     # ==================================================
+    # CHECK BAN STATUS
+    # ==================================================
+
+    async def is_ticket_banned(self, guild, user_id):
+
+        config = DB.execute("""
+            SELECT ban_role_id
+            FROM ticket_config
+            WHERE guild_id = ?
+        """, (guild.id,)).fetchone()
+
+        if not config or not config["ban_role_id"]:
+            return False
+
+        role = guild.get_role(
+            config["ban_role_id"]
+        )
+
+        if not role:
+            return False
+
+        member = guild.get_member(user_id)
+
+        if member is None:
+
+            try:
+                member = await guild.fetch_member(user_id)
+
+            except discord.NotFound:
+                return False
+
+            except discord.HTTPException:
+                return True
+
+        return any(
+            item.id == role.id
+            for item in member.roles
+        )
+
+    # ==================================================
     # CREATE TICKET
     # ==================================================
 
@@ -1121,7 +1182,9 @@ class Tickets(commands.Cog):
             )
             return
 
-        member = guild.get_member(message.author.id)
+        member = guild.get_member(
+            message.author.id
+        )
 
         display_name = (
             member.display_name
@@ -1168,7 +1231,6 @@ class Tickets(commands.Cog):
         ))
 
         ticket_id = cursor.lastrowid
-
         DB.commit()
 
         embed = ticket_embed(
@@ -1176,22 +1238,17 @@ class Tickets(commands.Cog):
             short_text(initial_message)
         )
 
+        # Member ID and Display Name only.
         embed.add_field(
-            name="Member",
-            value=f"{message.author.mention}\n{display_name}",
-            inline=True
-        )
-
-        embed.add_field(
-            name="Username",
-            value=username,
-            inline=True
-        )
-
-        embed.add_field(
-            name="User ID",
+            name="Member ID",
             value=str(message.author.id),
-            inline=False
+            inline=True
+        )
+
+        embed.add_field(
+            name="Display Name",
+            value=display_name,
+            inline=True
         )
 
         embed.add_field(
@@ -1222,6 +1279,8 @@ class Tickets(commands.Cog):
             else None
         )
 
+        starter = None
+
         try:
 
             starter = await channel.send(
@@ -1246,23 +1305,22 @@ class Tickets(commands.Cog):
                 short_text(initial_message)
             )
 
+            # Member ID and Display Name only.
             initial_embed.add_field(
-                name="Member",
-                value=f"{message.author} (`{message.author.id}`)",
-                inline=False
+                name="Member ID",
+                value=str(message.author.id),
+                inline=True
             )
 
             initial_embed.add_field(
                 name="Display Name",
                 value=display_name,
-                inline=False
+                inline=True
             )
-
-            initial_files = await get_attachments(message)
 
             await thread.send(
                 embed=initial_embed,
-                files=initial_files
+                files=await get_attachments(message)
             )
 
             DB.execute("""
@@ -1289,7 +1347,7 @@ class Tickets(commands.Cog):
                     f"Your ticket has been created!\n\n"
                     f"**Ticket ID:** #{ticket_id}\n"
                     "Please wait for staff to claim your ticket.\n\n"
-                    "**Important:** Your ticket will automatically close "
+                    "**Reminder:** Your ticket automatically closes "
                     "if you do not reply within 24 hours."
                 )
             )
@@ -1303,51 +1361,17 @@ class Tickets(commands.Cog):
 
             DB.commit()
 
+            # Remove the inbox message if thread creation failed.
+            if starter:
+
+                try:
+                    await starter.delete()
+                except discord.HTTPException:
+                    pass
+
             await message.channel.send(
                 "I couldn't create your ticket. Please contact staff."
             )
-
-    # ==================================================
-    # CHECK TICKET BAN
-    # ==================================================
-
-    async def is_ticket_banned(self, guild, user_id):
-
-        config = DB.execute("""
-            SELECT ban_role_id
-            FROM ticket_config
-            WHERE guild_id = ?
-        """, (guild.id,)).fetchone()
-
-        if not config or not config["ban_role_id"]:
-            return False
-
-        role = guild.get_role(
-            config["ban_role_id"]
-        )
-
-        if not role:
-            return False
-
-        member = guild.get_member(user_id)
-
-        if member is None:
-
-            try:
-
-                member = await guild.fetch_member(user_id)
-
-            except discord.NotFound:
-                return False
-
-            except discord.HTTPException:
-                # Fail closed if membership cannot be verified.
-                return True
-
-        return any(
-            member_role.id == role.id
-            for member_role in member.roles
-        )
 
     # ==================================================
     # MESSAGE HANDLER
@@ -1381,7 +1405,6 @@ class Tickets(commands.Cog):
                 )
 
                 if guild is None:
-
                     await message.channel.send(
                         "I couldn't find your ticket's server."
                     )
@@ -1410,8 +1433,6 @@ class Tickets(commands.Cog):
                     )
                     return
 
-                files = await get_attachments(message)
-
                 content = message.content or "No text provided."
 
                 if message.attachments:
@@ -1425,17 +1446,24 @@ class Tickets(commands.Cog):
                     short_text(content)
                 )
 
+                # Member ID and Display Name only.
                 embed.add_field(
-                    name="Member",
-                    value=f"{message.author} (`{message.author.id}`)",
-                    inline=False
+                    name="Member ID",
+                    value=str(message.author.id),
+                    inline=True
+                )
+
+                embed.add_field(
+                    name="Display Name",
+                    value=existing["display_name"] or "Unknown",
+                    inline=True
                 )
 
                 try:
 
                     await thread.send(
                         embed=embed,
-                        files=files
+                        files=await get_attachments(message)
                     )
 
                     now = datetime.now(timezone.utc).isoformat()
@@ -1461,9 +1489,7 @@ class Tickets(commands.Cog):
 
                 return
 
-            # --------------------------------------------------
-            # FIND SERVER CONFIGURATION
-            # --------------------------------------------------
+            # Find a configured server.
 
             configs = DB.execute("""
                 SELECT *
@@ -1480,12 +1506,10 @@ class Tickets(commands.Cog):
                     item["guild_id"]
                 )
 
-                if not found_guild:
-                    continue
-
-                config = item
-                guild = found_guild
-                break
+                if found_guild:
+                    config = item
+                    guild = found_guild
+                    break
 
             if not config or not guild:
 
@@ -1493,8 +1517,6 @@ class Tickets(commands.Cog):
                     "The ticket system is currently unavailable."
                 )
                 return
-
-            # Check ticket ban before creating a new ticket.
 
             if await self.is_ticket_banned(
                 guild,
@@ -1538,7 +1560,10 @@ class Tickets(commands.Cog):
             if not isinstance(member, discord.Member):
                 return
 
-            if not self.is_staff(member, ticket["guild_id"]):
+            if not self.is_staff(
+                member,
+                ticket["guild_id"]
+            ):
 
                 await message.reply(
                     "You don't have permission to reply to this ticket.",
@@ -1568,8 +1593,6 @@ class Tickets(commands.Cog):
                 )
                 return
 
-            files = await get_attachments(message)
-
             content = message.content or "No text provided."
 
             if message.attachments:
@@ -1594,7 +1617,7 @@ class Tickets(commands.Cog):
 
                 await user.send(
                     embed=embed,
-                    files=files
+                    files=await get_attachments(message)
                 )
 
                 DB.execute("""
@@ -1658,7 +1681,7 @@ class Tickets(commands.Cog):
 
         staff_name = interaction.user.display_name
 
-        DB.execute("""
+        cursor = DB.execute("""
             UPDATE tickets
             SET status = 'claimed',
                 claimed_by = ?,
@@ -1671,9 +1694,7 @@ class Tickets(commands.Cog):
             ticket_id
         ))
 
-        changed = DB.execute(
-            "SELECT changes()"
-        ).fetchone()[0]
+        changed = cursor.rowcount
 
         DB.commit()
 
@@ -1690,22 +1711,17 @@ class Tickets(commands.Cog):
             short_text(ticket["initial_message"])
         )
 
+        # Member ID and Display Name only.
         embed.add_field(
-            name="Member",
-            value=f"<@{ticket['user_id']}>",
-            inline=True
-        )
-
-        embed.add_field(
-            name="Username",
-            value=ticket["username"] or "Unknown",
-            inline=True
-        )
-
-        embed.add_field(
-            name="User ID",
+            name="Member ID",
             value=str(ticket["user_id"]),
-            inline=False
+            inline=True
+        )
+
+        embed.add_field(
+            name="Display Name",
+            value=ticket["display_name"] or "Unknown",
+            inline=True
         )
 
         embed.add_field(
@@ -1794,7 +1810,8 @@ class Tickets(commands.Cog):
         updated = await self.close_record(
             ticket_id,
             "Closed by staff",
-            interaction.user.display_name
+            interaction.user.display_name,
+            interaction.user.id
         )
 
         if not updated:
@@ -1807,9 +1824,10 @@ class Tickets(commands.Cog):
 
         await self.finish_closure(
             updated,
-            interaction.user.display_name,
             interaction
         )
+
+
 # ==================================================
 # SETUP
 # ==================================================
