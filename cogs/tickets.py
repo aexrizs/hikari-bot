@@ -1,4 +1,3 @@
-
 import sqlite3
 from datetime import datetime, timezone, timedelta
 
@@ -112,6 +111,10 @@ def short_text(value, limit=4000):
     return (value or "No text provided.")[:limit]
 
 
+def member_identity(username, user_id):
+    return f"{username or 'Unknown'} | {user_id}"
+
+
 def parse_datetime(value):
 
     if not value:
@@ -202,14 +205,8 @@ def closure_embed(ticket):
 
     embed.add_field(
         name="Member",
-        value=member_mention,
-        inline=True
-    )
-
-    embed.add_field(
-        name="Username",
-        value=username,
-        inline=True
+        value=member_identity(username, member_id),
+        inline=False
     )
 
     embed.add_field(
@@ -504,7 +501,6 @@ class Tickets(commands.Cog):
         interaction=None
     ):
 
-        # Detailed embed for staff.
         staff_embed = closure_embed(ticket)
 
         member_mention = f"<@{ticket['user_id']}>"
@@ -525,8 +521,6 @@ class Tickets(commands.Cog):
             roles=False,
             everyone=False
         )
-
-        # Update the original staff inbox message.
 
         if interaction:
 
@@ -568,8 +562,6 @@ class Tickets(commands.Cog):
             except discord.HTTPException:
                 pass
 
-        # Send simplified closure embed to the member.
-
         try:
 
             user = await self.bot.fetch_user(
@@ -582,8 +574,6 @@ class Tickets(commands.Cog):
 
         except discord.HTTPException:
             pass
-
-        # Send detailed closure embed to the ticket thread.
 
         try:
 
@@ -1276,15 +1266,9 @@ class Tickets(commands.Cog):
         )
 
         embed.add_field(
-            name="Member ID",
-            value=str(message.author.id),
-            inline=True
-        )
-
-        embed.add_field(
-            name="Display Name",
-            value=display_name,
-            inline=True
+            name="Member",
+            value=member_identity(username, message.author.id),
+            inline=False
         )
 
         embed.add_field(
@@ -1342,15 +1326,9 @@ class Tickets(commands.Cog):
             )
 
             initial_embed.add_field(
-                name="Member ID",
-                value=str(message.author.id),
-                inline=True
-            )
-
-            initial_embed.add_field(
-                name="Display Name",
-                value=display_name,
-                inline=True
+                name="Member",
+                value=member_identity(username, message.author.id),
+                inline=False
             )
 
             await thread.send(
@@ -1481,15 +1459,12 @@ class Tickets(commands.Cog):
                 )
 
                 embed.add_field(
-                    name="Member ID",
-                    value=str(message.author.id),
-                    inline=True
-                )
-
-                embed.add_field(
-                    name="Display Name",
-                    value=existing["display_name"] or "Unknown",
-                    inline=True
+                    name="Member",
+                    value=member_identity(
+                        message.author.name,
+                        message.author.id
+                    ),
+                    inline=False
                 )
 
                 try:
@@ -1635,7 +1610,7 @@ class Tickets(commands.Cog):
                 )
 
             embed = ticket_embed(
-                f"Reply from {message.author.display_name}",
+                f"Reply from {message.author.name}",
                 short_text(content)
             )
 
@@ -1712,7 +1687,8 @@ class Tickets(commands.Cog):
             )
             return
 
-        staff_name = interaction.user.display_name
+        # Actual Discord username, not server display name.
+        staff_name = interaction.user.name
 
         cursor = DB.execute("""
             UPDATE tickets
@@ -1745,15 +1721,12 @@ class Tickets(commands.Cog):
         )
 
         embed.add_field(
-            name="Member ID",
-            value=str(ticket["user_id"]),
-            inline=True
-        )
-
-        embed.add_field(
-            name="Display Name",
-            value=ticket["display_name"] or "Unknown",
-            inline=True
+            name="Member",
+            value=member_identity(
+                ticket["username"],
+                ticket["user_id"]
+            ),
+            inline=False
         )
 
         embed.add_field(
@@ -1839,7 +1812,6 @@ class Tickets(commands.Cog):
             )
             return
 
-        # Use the actual Discord username, not the server display name.
         updated = await self.close_record(
             ticket_id,
             "Closed by staff",
