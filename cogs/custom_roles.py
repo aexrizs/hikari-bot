@@ -1,3 +1,4 @@
+
 import sqlite3
 import re
 import math
@@ -876,50 +877,66 @@ class CustomRoles(commands.Cog):
     # ==================================================
 
     async def change_icon(self, ctx, role_type, emoji):
-        # Only allow role icons if the server has unlocked the feature.
-        if "ROLE_ICONS" not in ctx.guild.features:
-            return await self.error(
-                ctx,
-                "This server has not unlocked Discord's **Role Icons** feature. "
-                "The icon command cannot be used here."
-            )
-
         role = await self.prepare_role(ctx, role_type)
 
         if not role:
             return
 
+        # Check whether the server has unlocked role icons.
+        if "ROLE_ICONS" not in ctx.guild.features:
+            return await self.error(
+                ctx,
+                "This server has not unlocked Discord's Role Icons feature."
+            )
+
         try:
             emoji = emoji.strip()
+            parsed_emoji = None
 
-            # Supports custom emojis from this server and other servers.
-            # Both static <:name:id> and animated <a:name:id> are accepted.
-            custom_emoji = re.fullmatch(
-                r"<(a?):([A-Za-z0-9_]+):(\d+)>",
+            # First, check for normal Discord emoji markup.
+            match = re.search(
+                r"<a?:([A-Za-z0-9_]+):(\d+)>",
                 emoji
             )
 
-            if not custom_emoji:
+            if match:
+                parsed_emoji = discord.PartialEmoji.from_str(
+                    match.group(0)
+                )
+
+            else:
+                # Support Discord's emoji-picker :name: format.
+                match = re.fullmatch(
+                    r":([A-Za-z0-9_]+):",
+                    emoji
+                )
+
+                if match:
+                    emoji_name = match.group(1)
+
+                    parsed_emoji = discord.utils.get(
+                        ctx.guild.emojis,
+                        name=emoji_name
+                    )
+
+                    if parsed_emoji is None:
+                        return await self.error(
+                            ctx,
+                            "I couldn't find that emoji in this server. "
+                            "For emojis from other servers, use their "
+                            "actual custom emoji markup."
+                        )
+
+            if parsed_emoji is None:
                 return await self.error(
                     ctx,
                     "Please provide a valid custom Discord emoji."
                 )
 
-            animated = bool(custom_emoji.group(1))
-            emoji_name = custom_emoji.group(2)
-            emoji_id = int(custom_emoji.group(3))
-
-            parsed_emoji = discord.PartialEmoji(
-                name=emoji_name,
-                animated=animated,
-                id=emoji_id
-            )
-
             emoji_asset = parsed_emoji.url
 
-            # Discord role icons require a static image.
-            # Animated emojis are converted to PNG.
-            if animated:
+            # Convert animated emojis into static PNG images.
+            if parsed_emoji.animated:
                 emoji_asset = emoji_asset.with_static_format("png")
 
             emoji_bytes = await emoji_asset.read()
@@ -929,16 +946,22 @@ class CustomRoles(commands.Cog):
                 reason=f"Icon changed by {ctx.author}"
             )
 
-            await self.success(ctx, "Your role icon has been updated.")
+            await self.success(
+                ctx,
+                "Your role icon has been updated."
+            )
 
         except discord.Forbidden:
-            await self.error(ctx, "Yunoria cannot change this role icon.")
+            await self.error(
+                ctx,
+                "Yunoria cannot change this role icon."
+            )
 
         except (discord.HTTPException, TypeError, ValueError):
             await self.error(
                 ctx,
-                "The icon could not be applied. Check server role-icon "
-                "support and the emoji."
+                "The icon could not be applied. Check the emoji "
+                "and Yunoria's permissions."
             )
 
     # ==================================================
