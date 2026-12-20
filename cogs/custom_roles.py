@@ -875,7 +875,15 @@ class CustomRoles(commands.Cog):
     # ICON
     # ==================================================
 
-        async def change_icon(self, ctx, role_type, emoji):
+    async def change_icon(self, ctx, role_type, emoji):
+        # Only allow role icons if the server has unlocked the feature.
+        if "ROLE_ICONS" not in ctx.guild.features:
+            return await self.error(
+                ctx,
+                "This server has not unlocked Discord's **Role Icons** feature. "
+                "The icon command cannot be used here."
+            )
+
         role = await self.prepare_role(ctx, role_type)
 
         if not role:
@@ -884,8 +892,8 @@ class CustomRoles(commands.Cog):
         try:
             emoji = emoji.strip()
 
-            # Accept custom Discord emojis only.
-            # Supports both static <:name:id> and animated <a:name:id>.
+            # Supports custom emojis from this server and other servers.
+            # Both static <:name:id> and animated <a:name:id> are accepted.
             custom_emoji = re.fullmatch(
                 r"<(a?):([A-Za-z0-9_]+):(\d+)>",
                 emoji
@@ -894,8 +902,7 @@ class CustomRoles(commands.Cog):
             if not custom_emoji:
                 return await self.error(
                     ctx,
-                    "Please provide a custom Discord emoji. "
-                    "Keyboard emojis are not supported."
+                    "Please provide a valid custom Discord emoji."
                 )
 
             animated = bool(custom_emoji.group(1))
@@ -911,6 +918,7 @@ class CustomRoles(commands.Cog):
             emoji_asset = parsed_emoji.url
 
             # Discord role icons require a static image.
+            # Animated emojis are converted to PNG.
             if animated:
                 emoji_asset = emoji_asset.with_static_format("png")
 
@@ -919,24 +927,6 @@ class CustomRoles(commands.Cog):
             await role.edit(
                 display_icon=emoji_bytes,
                 reason=f"Icon changed by {ctx.author}"
-            )
-
-            await self.success(
-                ctx,
-                "Your role icon has been updated."
-            )
-
-        except discord.Forbidden:
-            await self.error(
-                ctx,
-                "Yunoria cannot change this role icon."
-            )
-
-        except (discord.HTTPException, TypeError, ValueError):
-            await self.error(
-                ctx,
-                "The icon could not be applied. Check server role-icon "
-                "support and the emoji."
             )
 
             await self.success(ctx, "Your role icon has been updated.")
