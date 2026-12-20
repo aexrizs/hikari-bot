@@ -875,7 +875,7 @@ class CustomRoles(commands.Cog):
     # ICON
     # ==================================================
 
-    async def change_icon(self, ctx, role_type, emoji):
+        async def change_icon(self, ctx, role_type, emoji):
         role = await self.prepare_role(ctx, role_type)
 
         if not role:
@@ -884,9 +884,8 @@ class CustomRoles(commands.Cog):
         try:
             emoji = emoji.strip()
 
-            # Only accept custom Discord emojis.
-            # Supports emojis from this server and other servers:
-            # <:name:id> and <a:name:id>.
+            # Accept custom Discord emojis only.
+            # Supports both static <:name:id> and animated <a:name:id>.
             custom_emoji = re.fullmatch(
                 r"<(a?):([A-Za-z0-9_]+):(\d+)>",
                 emoji
@@ -896,7 +895,7 @@ class CustomRoles(commands.Cog):
                 return await self.error(
                     ctx,
                     "Please provide a custom Discord emoji. "
-                    "Regular keyboard emojis are not supported."
+                    "Keyboard emojis are not supported."
                 )
 
             animated = bool(custom_emoji.group(1))
@@ -911,7 +910,7 @@ class CustomRoles(commands.Cog):
 
             emoji_asset = parsed_emoji.url
 
-            # Role icons need a static image.
+            # Discord role icons require a static image.
             if animated:
                 emoji_asset = emoji_asset.with_static_format("png")
 
@@ -920,6 +919,24 @@ class CustomRoles(commands.Cog):
             await role.edit(
                 display_icon=emoji_bytes,
                 reason=f"Icon changed by {ctx.author}"
+            )
+
+            await self.success(
+                ctx,
+                "Your role icon has been updated."
+            )
+
+        except discord.Forbidden:
+            await self.error(
+                ctx,
+                "Yunoria cannot change this role icon."
+            )
+
+        except (discord.HTTPException, TypeError, ValueError):
+            await self.error(
+                ctx,
+                "The icon could not be applied. Check server role-icon "
+                "support and the emoji."
             )
 
             await self.success(ctx, "Your role icon has been updated.")
