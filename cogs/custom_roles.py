@@ -1,4 +1,3 @@
-
 import sqlite3
 import re
 import math
@@ -891,60 +890,39 @@ class CustomRoles(commands.Cog):
 
         try:
             emoji = emoji.strip()
-            parsed_emoji = None
 
-            # First, check for normal Discord emoji markup.
-            match = re.search(
-                r"<a?:([A-Za-z0-9_]+):(\d+)>",
+            # Custom Discord emoji, including emojis from other servers.
+            match = re.fullmatch(
+                r"<(a?):([A-Za-z0-9_]+):(\d+)>",
                 emoji
             )
 
             if match:
-                parsed_emoji = discord.PartialEmoji.from_str(
-                    match.group(0)
+                parsed_emoji = discord.PartialEmoji(
+                    name=match.group(2),
+                    animated=bool(match.group(1)),
+                    id=int(match.group(3))
+                )
+
+                emoji_asset = parsed_emoji.url
+
+                # Convert animated emojis into static PNG images.
+                if parsed_emoji.animated:
+                    emoji_asset = emoji_asset.with_static_format("png")
+
+                emoji_bytes = await emoji_asset.read()
+
+                await role.edit(
+                    display_icon=emoji_bytes,
+                    reason=f"Icon changed by {ctx.author}"
                 )
 
             else:
-                # Support Discord's emoji-picker :name: format.
-                match = re.fullmatch(
-                    r":([A-Za-z0-9_]+):",
-                    emoji
+                # Regular Unicode emojis can be used directly.
+                await role.edit(
+                    display_icon=emoji,
+                    reason=f"Icon changed by {ctx.author}"
                 )
-
-                if match:
-                    emoji_name = match.group(1)
-
-                    parsed_emoji = discord.utils.get(
-                        ctx.guild.emojis,
-                        name=emoji_name
-                    )
-
-                    if parsed_emoji is None:
-                        return await self.error(
-                            ctx,
-                            "I couldn't find that emoji in this server. "
-                            "For emojis from other servers, use their "
-                            "actual custom emoji markup."
-                        )
-
-            if parsed_emoji is None:
-                return await self.error(
-                    ctx,
-                    "Please provide a valid custom Discord emoji."
-                )
-
-            emoji_asset = parsed_emoji.url
-
-            # Convert animated emojis into static PNG images.
-            if parsed_emoji.animated:
-                emoji_asset = emoji_asset.with_static_format("png")
-
-            emoji_bytes = await emoji_asset.read()
-
-            await role.edit(
-                display_icon=emoji_bytes,
-                reason=f"Icon changed by {ctx.author}"
-            )
 
             await self.success(
                 ctx,
