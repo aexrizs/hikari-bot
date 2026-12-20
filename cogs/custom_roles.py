@@ -1,4 +1,3 @@
-
 import sqlite3
 import re
 import math
@@ -883,10 +882,29 @@ class CustomRoles(commands.Cog):
             return
 
         try:
-            await role.edit(
-                display_icon=emoji,
-                reason=f"Icon changed by {ctx.author}"
-            )
+            parsed_emoji = discord.PartialEmoji.from_str(emoji)
+
+            # Custom server emoji: download the emoji image and
+            # provide its bytes as the role's display icon.
+            if parsed_emoji.id is not None:
+                emoji_asset = parsed_emoji.url
+
+                if parsed_emoji.animated:
+                    emoji_asset = emoji_asset.with_static_format("png")
+
+                emoji_bytes = await emoji_asset.read()
+
+                await role.edit(
+                    display_icon=emoji_bytes,
+                    reason=f"Icon changed by {ctx.author}"
+                )
+
+            else:
+                # Unicode emoji can be passed directly.
+                await role.edit(
+                    display_icon=emoji,
+                    reason=f"Icon changed by {ctx.author}"
+                )
 
             await self.success(ctx, "Your role icon has been updated.")
 
