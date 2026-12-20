@@ -882,14 +882,30 @@ class CustomRoles(commands.Cog):
             return
 
         try:
-            parsed_emoji = discord.PartialEmoji.from_str(emoji)
+            emoji = emoji.strip()
 
-            # Custom server emoji: download the emoji image and
-            # provide its bytes as the role's display icon.
-            if parsed_emoji.id is not None:
+            # Explicitly recognize custom emojis from this server
+            # and other servers: <:name:id> and <a:name:id>.
+            custom_emoji = re.fullmatch(
+                r"<(a?):([A-Za-z0-9_]+):(\d+)>",
+                emoji
+            )
+
+            if custom_emoji:
+                animated = bool(custom_emoji.group(1))
+                emoji_name = custom_emoji.group(2)
+                emoji_id = int(custom_emoji.group(3))
+
+                parsed_emoji = discord.PartialEmoji(
+                    name=emoji_name,
+                    animated=animated,
+                    id=emoji_id
+                )
+
                 emoji_asset = parsed_emoji.url
 
-                if parsed_emoji.animated:
+                # Role icons need a static image.
+                if animated:
                     emoji_asset = emoji_asset.with_static_format("png")
 
                 emoji_bytes = await emoji_asset.read()
