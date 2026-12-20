@@ -884,43 +884,43 @@ class CustomRoles(commands.Cog):
         try:
             emoji = emoji.strip()
 
-            # Explicitly recognize custom emojis from this server
-            # and other servers: <:name:id> and <a:name:id>.
+            # Only accept custom Discord emojis.
+            # Supports emojis from this server and other servers:
+            # <:name:id> and <a:name:id>.
             custom_emoji = re.fullmatch(
                 r"<(a?):([A-Za-z0-9_]+):(\d+)>",
                 emoji
             )
 
-            if custom_emoji:
-                animated = bool(custom_emoji.group(1))
-                emoji_name = custom_emoji.group(2)
-                emoji_id = int(custom_emoji.group(3))
-
-                parsed_emoji = discord.PartialEmoji(
-                    name=emoji_name,
-                    animated=animated,
-                    id=emoji_id
+            if not custom_emoji:
+                return await self.error(
+                    ctx,
+                    "Please provide a custom Discord emoji. "
+                    "Regular keyboard emojis are not supported."
                 )
 
-                emoji_asset = parsed_emoji.url
+            animated = bool(custom_emoji.group(1))
+            emoji_name = custom_emoji.group(2)
+            emoji_id = int(custom_emoji.group(3))
 
-                # Role icons need a static image.
-                if animated:
-                    emoji_asset = emoji_asset.with_static_format("png")
+            parsed_emoji = discord.PartialEmoji(
+                name=emoji_name,
+                animated=animated,
+                id=emoji_id
+            )
 
-                emoji_bytes = await emoji_asset.read()
+            emoji_asset = parsed_emoji.url
 
-                await role.edit(
-                    display_icon=emoji_bytes,
-                    reason=f"Icon changed by {ctx.author}"
-                )
+            # Role icons need a static image.
+            if animated:
+                emoji_asset = emoji_asset.with_static_format("png")
 
-            else:
-                # Unicode emoji can be passed directly.
-                await role.edit(
-                    display_icon=emoji,
-                    reason=f"Icon changed by {ctx.author}"
-                )
+            emoji_bytes = await emoji_asset.read()
+
+            await role.edit(
+                display_icon=emoji_bytes,
+                reason=f"Icon changed by {ctx.author}"
+            )
 
             await self.success(ctx, "Your role icon has been updated.")
 
