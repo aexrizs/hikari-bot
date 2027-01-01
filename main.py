@@ -808,16 +808,11 @@ def get_command_category(command):
     if "moderation" in cog_name:
         return "Moderation"
 
+    if "hikarilogging" in cog_name or "logging" in cog_name:
+        return "Logging"
+
     if "ticket" in cog_name or "ticket" in name:
         return "Tickets"
-
-    if (
-        "custom_role" in cog_name
-        or "custom role" in cog_name
-        or "customrole" in cog_name
-        or name.startswith(("br", "cr"))
-    ):
-        return "Custom Roles"
 
     if "booster" in cog_name or "booster" in name:
         return "Booster"
@@ -843,7 +838,7 @@ def get_command_category(command):
     if not command.cog:
         return "General"
 
-    return cog_name.title()
+    return cog_name.replace("_", " ").title()
 
 
 def get_command_description(command):
@@ -890,6 +885,29 @@ def split_help_text(text, limit=1024):
     return chunks
 
 
+def is_hidden_help_command(command):
+
+    # Exclude BR and CR commands.
+
+    root_name = command.qualified_name.lower().split()[0]
+
+    if root_name in ("br", "cr"):
+        return True
+
+    # Exclude the custom role cog from help.
+
+    cog_name = (
+        command.cog.qualified_name.lower()
+        if command.cog
+        else ""
+    )
+
+    if "custom_roles" in cog_name or "custom roles" in cog_name:
+        return True
+
+    return False
+
+
 @bot.command(name="help", aliases=["commands", "cmds"])
 async def help_command(ctx, *, query=None):
 
@@ -908,7 +926,11 @@ async def help_command(ctx, *, query=None):
 
         command = bot.get_command(query)
 
-        if command is None:
+        if (
+            command is None
+            or command.hidden
+            or is_hidden_help_command(command)
+        ):
 
             await send_white(
                 ctx,
@@ -916,21 +938,10 @@ async def help_command(ctx, *, query=None):
                 f"No command named `{query}` was found."
             )
             return
-
-        if command.hidden:
-
-            await send_white(
-                ctx,
-                "Command Not Found",
-                f"No command named `{query}` was found."
-            )
-            return
-
-        description = get_command_description(command)
 
         embed = make_embed(
             title=f"Yunoria • {command.qualified_name}",
-            description=description
+            description=get_command_description(command)
         )
 
         # USAGE
@@ -964,16 +975,17 @@ async def help_command(ctx, *, query=None):
 
         if isinstance(command, commands.Group):
 
-            subcommands = sorted(
-                command.commands,
-                key=lambda cmd: cmd.name.lower()
-            )
-
             lines = []
 
-            for subcommand in subcommands:
+            for subcommand in sorted(
+                command.commands,
+                key=lambda cmd: cmd.name.lower()
+            ):
 
-                if subcommand.hidden:
+                if (
+                    subcommand.hidden
+                    or is_hidden_help_command(subcommand)
+                ):
                     continue
 
                 sub_usage = (
@@ -983,17 +995,16 @@ async def help_command(ctx, *, query=None):
                 if subcommand.signature:
                     sub_usage += f" `{subcommand.signature}`"
 
-                sub_description = get_command_description(
-                    subcommand
-                )
-
                 lines.append(
-                    f"{sub_usage} : {sub_description}"
+                    f"{sub_usage}\n"
+                    f"↳ {get_command_description(subcommand)}"
                 )
 
             if lines:
 
-                chunks = split_help_text("\n".join(lines))
+                chunks = split_help_text(
+                    "\n\n".join(lines)
+                )
 
                 for index, chunk in enumerate(chunks):
 
@@ -1001,14 +1012,14 @@ async def help_command(ctx, *, query=None):
                         name=(
                             "Subcommands"
                             if index == 0
-                            else "Subcommands (continued)"
+                            else "Subcommands • Continued"
                         ),
                         value=chunk,
                         inline=False
                     )
 
         embed.set_footer(
-            text="Yunoria • Command Help"
+            text="Yunoria • Command Information"
         )
 
         await ctx.send(embed=embed)
@@ -1028,26 +1039,25 @@ async def help_command(ctx, *, query=None):
         if command.name.lower() == "help":
             continue
 
-        # Display only parent commands here.
-        # Their subcommands appear in detailed help.
-
         if command.parent is not None:
+            continue
+
+        if is_hidden_help_command(command):
             continue
 
         category = get_command_category(command)
 
-        command_text = (
-            f"`{prefix}{command.qualified_name}`"
-        )
+        usage = f"`{prefix}{command.qualified_name}`"
 
         if command.signature:
-            command_text += f" `{command.signature}`"
+            usage += f" `{command.signature}`"
 
-        command_text += (
-            f" — {get_command_description(command)}"
+        description = get_command_description(command)
+
+        categories.setdefault(category, []).append(
+            f"{usage}\n"
+            f"↳ {description}"
         )
-
-        categories.setdefault(category, []).append(command_text)
 
     if not categories:
 
@@ -1058,38 +1068,101 @@ async def help_command(ctx, *, query=None):
         )
         return
 
-    # SEND CATEGORY EMBEDS
+    # ==================================================
+    # CATEGORY DESCRIPTIONS
+    # ==================================================
+
+    category_descriptions = {
+        "General": "General bot commands and information.",
+        "Moderation": "Tools for server moderation and management.",
+        "Logging": "Server activity and event logging.",
+        "Tickets": "Member support and ticket management.",
+        "Booster": "Booster role management and utilities.",
+        "AFK": "Away-from-keyboard status management.",
+        "Economy": "Economy commands and features.",
+        "Utility": "Useful server utilities.",
+        "Fun & Games": "Entertainment and interactive commands.",
+        "Social": "Social features and interactions.",
+        "Server Management": "Server configuration and management."
+    }
+
+    total_commands = sum(
+        len(command_list)
+        for command_list in categories.values()
+    )
+
+    # ==================================================
+    # INTRODUCTION EMBED
+    # ==================================================
+
+    intro = make_embed(
+        title="Yunoria • Command Center",
+        description=(
+            "Welcome to **Yunoria**.\n"
+            "Your multipurpose Discord assistant.\n\n"
+            "Explore the available commands below "
+            "and find the tools you need."
+        )
+    )
+
+    intro.add_field(
+        name="Command Directory",
+        value=(
+            f"**{total_commands}** available commands\n"
+            f"**{len(categories)}** command categories"
+        ),
+        inline=False
+    )
+
+    intro.add_field(
+        name="How to Use",
+        value=(
+            f"`{prefix}help` — View all commands\n"
+            f"`{prefix}help <command>` — View command details"
+        ),
+        inline=False
+    )
+
+    intro.set_footer(
+        text="Yunoria • Help & Documentation"
+    )
+
+    await ctx.send(embed=intro)
+
+    # ==================================================
+    # CATEGORY EMBEDS
+    # ==================================================
 
     for category, command_list in sorted(categories.items()):
 
+        description = category_descriptions.get(
+            category,
+            f"Available {category.lower()} commands."
+        )
+
         chunks = split_help_text(
-            "\n".join(command_list)
+            "\n\n".join(command_list)
         )
 
         for index, chunk in enumerate(chunks):
 
             embed = make_embed(
                 title=f"Yunoria • {category}",
-                description=(
-                    "Welcome to Yunoria.\n"
-                    "Your multipurpose server assistant.\n\n"
-                    f"Use `{prefix}help <command>` "
-                    "for detailed command information."
-                )
+                description=description
             )
 
             embed.add_field(
-                name=(
-                    "Commands"
-                    if index == 0
-                    else "Commands (continued)"
-                ),
+                name="Available Commands",
                 value=chunk,
                 inline=False
             )
 
             embed.set_footer(
-                text="Yunoria • Multipurpose Discord Bot"
+                text=(
+                    f"Yunoria • {category}"
+                    if index == 0
+                    else f"Yunoria • {category} • Continued"
+                )
             )
 
             await ctx.send(embed=embed)
