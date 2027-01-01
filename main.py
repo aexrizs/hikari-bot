@@ -805,22 +805,28 @@ def get_command_category(command):
 
     name = command.qualified_name.lower()
 
-    if "moderation" in cog_name or any(
-        word in name for word in (
-            "ban", "kick", "warn", "mute",
-            "unban", "purge", "timeout"
-        )
-    ):
+    if "moderation" in cog_name:
         return "Moderation"
+
+    if "ticket" in cog_name or "ticket" in name:
+        return "Tickets"
+
+    if (
+        "custom_role" in cog_name
+        or "custom role" in cog_name
+        or "customrole" in cog_name
+        or name.startswith(("br", "cr"))
+    ):
+        return "Custom Roles"
+
+    if "booster" in cog_name or "booster" in name:
+        return "Booster"
 
     if "afk" in cog_name or "afk" in name:
         return "AFK"
 
     if "economy" in cog_name or "economy" in name:
         return "Economy"
-
-    if "booster" in cog_name or "booster" in name:
-        return "Booster"
 
     if "utility" in cog_name:
         return "Utility"
@@ -840,16 +846,179 @@ def get_command_category(command):
     return cog_name.title()
 
 
-@bot.command(name="help")
-async def help_command(ctx):
+def get_command_description(command):
+
+    return (
+        command.help
+        or command.brief
+        or getattr(command, "description", None)
+        or command.short_doc
+        or "No description provided."
+    )
+
+
+def split_help_text(text, limit=1024):
+
+    chunks = []
+    current = ""
+
+    for line in text.split("\n"):
+
+        if len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+
+            while len(line) > limit:
+                chunks.append(line[:limit])
+                line = line[limit:]
+
+        if len(current) + len(line) + 1 > limit:
+
+            if current:
+                chunks.append(current)
+
+            current = line
+
+        else:
+
+            current += ("\n" if current else "") + line
+
+    if current:
+        chunks.append(current)
+
+    return chunks
+
+
+@bot.command(name="help", aliases=["commands", "cmds"])
+async def help_command(ctx, *, query=None):
+
+    prefix = ctx.clean_prefix
+
+    # ==================================================
+    # DETAILED COMMAND HELP
+    # ==================================================
+
+    if query:
+
+        query = query.strip()
+
+        if query.startswith(prefix):
+            query = query[len(prefix):]
+
+        command = bot.get_command(query)
+
+        if command is None:
+
+            await send_white(
+                ctx,
+                "Command Not Found",
+                f"No command named `{query}` was found."
+            )
+            return
+
+        if command.hidden:
+
+            await send_white(
+                ctx,
+                "Command Not Found",
+                f"No command named `{query}` was found."
+            )
+            return
+
+        description = get_command_description(command)
+
+        embed = make_embed(
+            title=f"Yunoria • {command.qualified_name}",
+            description=description
+        )
+
+        # USAGE
+
+        usage = f"{prefix}{command.qualified_name}"
+
+        if command.signature:
+            usage += f" {command.signature}"
+
+        embed.add_field(
+            name="Usage",
+            value=f"`{usage}`",
+            inline=False
+        )
+
+        # ALIASES
+
+        aliases = (
+            ", ".join(f"`{alias}`" for alias in command.aliases)
+            if command.aliases
+            else "None"
+        )
+
+        embed.add_field(
+            name="Aliases",
+            value=aliases,
+            inline=False
+        )
+
+        # SUBCOMMANDS
+
+        if isinstance(command, commands.Group):
+
+            subcommands = sorted(
+                command.commands,
+                key=lambda cmd: cmd.name.lower()
+            )
+
+            lines = []
+
+            for subcommand in subcommands:
+
+                if subcommand.hidden:
+                    continue
+
+                sub_usage = (
+                    f"`{prefix}{subcommand.qualified_name}`"
+                )
+
+                if subcommand.signature:
+                    sub_usage += f" `{subcommand.signature}`"
+
+                sub_description = get_command_description(
+                    subcommand
+                )
+
+                lines.append(
+                    f"{sub_usage} : {sub_description}"
+                )
+
+            if lines:
+
+                chunks = split_help_text("\n".join(lines))
+
+                for index, chunk in enumerate(chunks):
+
+                    embed.add_field(
+                        name=(
+                            "Subcommands"
+                            if index == 0
+                            else "Subcommands (continued)"
+                        ),
+                        value=chunk,
+                        inline=False
+                    )
+
+        embed.set_footer(
+            text="Yunoria • Command Help"
+        )
+
+        await ctx.send(embed=embed)
+        return
+
+    # ==================================================
+    # COMPLETE COMMAND DIRECTORY
+    # ==================================================
 
     categories = {}
-
-    excluded = (
-        "ticket",
-        "custom_role",
-        "custom role"
-    )
 
     for command in bot.walk_commands():
 
@@ -859,53 +1028,71 @@ async def help_command(ctx):
         if command.name.lower() == "help":
             continue
 
-        qualified = command.qualified_name.lower()
+        # Display only parent commands here.
+        # Their subcommands appear in detailed help.
 
-        cog_name = (
-            command.cog.qualified_name.lower()
-            if command.cog
-            else ""
-        )
-
-        if any(
-            item in qualified or item in cog_name
-            for item in excluded
-        ):
+        if command.parent is not None:
             continue
 
         category = get_command_category(command)
 
-        command_text = f"`{ctx.clean_prefix}{command.qualified_name}`"
+        command_text = (
+            f"`{prefix}{command.qualified_name}`"
+        )
 
         if command.signature:
             command_text += f" `{command.signature}`"
 
+        command_text += (
+            f" — {get_command_description(command)}"
+        )
+
         categories.setdefault(category, []).append(command_text)
 
-    embed = make_embed(
-        title="Yunoria • Command Center",
-        description=(
-            "Welcome to Yunoria.\n"
-            "Your multipurpose server assistant."
-        )
-    )
-
     if not categories:
-        embed.description += "\n\nNo commands are currently loaded."
+
+        await send_white(
+            ctx,
+            "Yunoria • Command Center",
+            "No commands are currently loaded."
+        )
+        return
+
+    # SEND CATEGORY EMBEDS
 
     for category, command_list in sorted(categories.items()):
 
-        embed.add_field(
-            name=category,
-            value="\n".join(command_list)[:1024],
-            inline=False
+        chunks = split_help_text(
+            "\n".join(command_list)
         )
 
-    embed.set_footer(
-        text="Yunoria • Multipurpose Discord Bot"
-    )
+        for index, chunk in enumerate(chunks):
 
-    await ctx.send(embed=embed)
+            embed = make_embed(
+                title=f"Yunoria • {category}",
+                description=(
+                    "Welcome to Yunoria.\n"
+                    "Your multipurpose server assistant.\n\n"
+                    f"Use `{prefix}help <command>` "
+                    "for detailed command information."
+                )
+            )
+
+            embed.add_field(
+                name=(
+                    "Commands"
+                    if index == 0
+                    else "Commands (continued)"
+                ),
+                value=chunk,
+                inline=False
+            )
+
+            embed.set_footer(
+                text="Yunoria • Multipurpose Discord Bot"
+            )
+
+            await ctx.send(embed=embed)
 
 
 # ==================================================
